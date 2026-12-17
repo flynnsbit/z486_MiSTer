@@ -40,6 +40,8 @@ module gus #(parameter CLK_RATE = 85_000_000)
 	output [15:0] dma_writedata,
 
 	output        irq,
+	output  [2:0] dma_sel,        // latched 2xBh DMA channel (2=DMA3, 4=DMA6, 5=DMA7)
+	output  [2:0] irq_sel,        // latched 2xBh IRQ channel (1=IRQ2/9, 2=IRQ5, 3=IRQ3, 4=IRQ7, 5=IRQ11)
 
 	output [15:0] audio_l,
 	output [15:0] audio_r,
@@ -152,10 +154,15 @@ wire isgf1addr = (gus_cs & (~io_address8        // 24xh
 		   io_address[3:0] == 4'h3 | io_address[3:0] == 4'h4 | io_address[3:0] == 4'h5 |
 		   io_address[3:0] == 4'h7)) ) |
 		fm_cs;
-wire ismixeraddr = gus_cs & ~io_address8 & (io_address[3:0] == 4'h0);
+wire ismixeraddr  = gus_cs & ~io_address8 & (io_address[3:0] == 4'h0);
+wire isdmairqaddr = gus_cs & ~io_address8 & (io_address[3:0] == 4'hb);
 
-reg  dmairq_regsel;
-reg  dmairq_enable;
+reg        dmairq_regsel;
+reg        dmairq_enable;
+reg  [2:0] dmairq_dma_sel;
+reg  [2:0] dmairq_irq_sel;
+assign dma_sel = dmairq_dma_sel;
+assign irq_sel = dmairq_irq_sel;
 assign dma_req = dmairq_enable & dreq;
 assign irq     = dmairq_enable & (irq1 | irq2);
 
@@ -203,11 +210,19 @@ always @(posedge clk) begin
 		dmairq_regsel <= writedata[6];
 		dmairq_enable <= writedata[3];
 	end
+	if (isdmairqaddr & write) begin
+		if (~dmairq_regsel)
+			dmairq_dma_sel <= writedata[2:0];
+		else
+			dmairq_irq_sel <= writedata[2:0];
+	end
 	if (reset) begin
-		dmairq_regsel <= 0;
-		dmairq_enable <= 0;
-		read_due      <= 0;
-		write_due     <= 0;
+		dmairq_regsel  <= 0;
+		dmairq_enable  <= 0;
+		dmairq_dma_sel <= 3'd2; // default DMA 3 (8-bit, eXoDOS/DOSBox ULTRASND=240,3,3,5,5)
+		dmairq_irq_sel <= 3'd2; // default IRQ 5 (eXoDOS/DOSBox, avoids SB16 IRQ 7)
+		read_due       <= 0;
+		write_due      <= 0;
 	end
 end
 

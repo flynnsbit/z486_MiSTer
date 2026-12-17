@@ -275,7 +275,7 @@ end
 
 reg irq_7_en, irq_10_en;
 always @(posedge clk) begin
-	if(~rst_n)                                                      {sbp,irq_10_en,irq_7_en} <= 0;
+	if(~rst_n)                                                      {sbp,irq_10_en,irq_7_en} <= 3'b001;
 	else if(write && sb_cs && address == 4'h5 && mixer_reg == 'h80) begin
 		if(writedata == 'hAD)      sbp <= 1; // Select SBPro
 		else if(writedata == 'hAE) sbp <= 0; // Select SB16

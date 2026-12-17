@@ -161,7 +161,7 @@ localparam CONF_STR = {
 	"P1oBC,Stereo Mix,none,25%,50%,100%;",
 	"P1oO,SB Swap L/R,Off,On;",
 	"P1OP,MT32 Volume Ctl,MIDI,Line-In;",
-	"P1O[117],Gravis UltraSound,Off,On;",
+	"P1O[117],Gravis UltraSound,On,Off;",
 	"-;",
 	"P2,Hardware;",
 	"P2o01,Boot 1st,Floppy/Hard Disk,Floppy,Hard Disk,CD-ROM;",
@@ -1128,7 +1128,7 @@ system #(
 	.sample_opl_r        (sample_opl_r),
 	.sample_gus_l        (sample_gus_l),
 	.sample_gus_r        (sample_gus_r),
-	.gus_enable          (status[117]),  // OSD "Gravis UltraSound" (O[117])
+	.gus_enable          (~status[117]), // OSD "Gravis UltraSound" (O[117], On by default)
 	.sound_fm_mode       (~status[60]),
 	.sound_cms_en        (1'b0),
 	.speaker_out         (speaker_out),

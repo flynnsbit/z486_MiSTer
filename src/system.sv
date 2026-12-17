@@ -441,8 +441,23 @@ reg         gus_cs;
 wire  [7:0] gus_readdata;
 wire        gus_wait;
 wire        gus_irq;
+wire  [2:0] gus_dma_sel, gus_irq_sel;
 wire        dma_gus_req, dma_gus_ack, dma_gus_tc;
 wire [15:0] dma_gus_readdata, dma_gus_writedata;
+wire        dma_gus_ack_3, dma_gus_tc_3;
+wire  [7:0] dma_gus_readdata_3;
+wire        dma_gus_ack_6, dma_gus_tc_6;
+wire [15:0] dma_gus_readdata_6;
+wire        dma_gus_ack_7, dma_gus_tc_7;
+wire [15:0] dma_gus_readdata_7;
+assign dma_gus_ack      = (gus_dma_sel == 3'd2) ? dma_gus_ack_3 :
+                          (gus_dma_sel == 3'd4) ? dma_gus_ack_6 :
+                          (gus_dma_sel == 3'd5) ? dma_gus_ack_7 : 1'b0;
+assign dma_gus_tc       = (gus_dma_sel == 3'd2) ? dma_gus_tc_3 :
+                          (gus_dma_sel == 3'd4) ? dma_gus_tc_6 :
+                          (gus_dma_sel == 3'd5) ? dma_gus_tc_7 : 1'b0;
+assign dma_gus_readdata = (gus_dma_sel == 3'd2) ? {8'h00, dma_gus_readdata_3} :
+                          (gus_dma_sel == 3'd4) ? dma_gus_readdata_6 : dma_gus_readdata_7;
 wire        gus_active;
 wire [28:0] gus_ddram_addr;
 wire        gus_ddram_rd, gus_ddram_we;
@@ -1093,10 +1108,22 @@ dma dma
 	.dma_5_readdata    (dma_sb_readdata_16),
 	.dma_5_writedata   (dma_sb_writedata),
 
-	.dma_7_req         (dma_gus_req),
-	.dma_7_ack         (dma_gus_ack),
-	.dma_7_tc          (dma_gus_tc),
-	.dma_7_readdata    (dma_gus_readdata),
+	.dma_3_req         ((gus_dma_sel == 3'd2) ? dma_gus_req : 1'b0),
+	.dma_3_ack         (dma_gus_ack_3),
+	.dma_3_tc          (dma_gus_tc_3),
+	.dma_3_readdata    (dma_gus_readdata_3),
+	.dma_3_writedata   (dma_gus_writedata[7:0]),
+
+	.dma_6_req         ((gus_dma_sel == 3'd4) ? dma_gus_req : 1'b0),
+	.dma_6_ack         (dma_gus_ack_6),
+	.dma_6_tc          (dma_gus_tc_6),
+	.dma_6_readdata    (dma_gus_readdata_6),
+	.dma_6_writedata   (dma_gus_writedata),
+
+	.dma_7_req         ((gus_dma_sel == 3'd5) ? dma_gus_req : 1'b0),
+	.dma_7_ack         (dma_gus_ack_7),
+	.dma_7_tc          (dma_gus_tc_7),
+	.dma_7_readdata    (dma_gus_readdata_7),
 	.dma_7_writedata   (dma_gus_writedata)
 );
 
@@ -1265,6 +1292,8 @@ generate if (ENABLE_GUS) begin : g_gus
 		.dma_readdata  (dma_gus_readdata),
 		.dma_writedata (dma_gus_writedata),
 		.irq           (gus_irq),
+		.dma_sel       (gus_dma_sel),
+		.irq_sel       (gus_irq_sel),
 		.audio_l       (gus_audio_l),
 		.audio_r       (gus_audio_r),
 		.mem_req       (gus_mem_req),
@@ -1302,6 +1331,8 @@ end else begin : g_no_gus
 	assign gus_readdata      = 8'hFF;
 	assign gus_wait          = 1'b0;
 	assign gus_irq           = 1'b0;
+	assign gus_dma_sel       = 3'd0;
+	assign gus_irq_sel       = 3'd0;
 	assign dma_gus_req       = 1'b0;
 	assign dma_gus_writedata = 16'd0;
 	assign gus_active        = 1'b0;
@@ -1667,14 +1698,15 @@ always @* begin
 
 	interrupt[0]  = irq_0;
 	interrupt[1]  = irq_1;
-	interrupt[3]  = irq_3;
+	interrupt[3]  = irq_3 | (gus_irq & (gus_irq_sel == 3'd3));
 	interrupt[4]  = irq_4;
-	interrupt[5]  = irq_5;
+	interrupt[5]  = irq_5 | (gus_irq & (gus_irq_sel == 3'd2));
 	interrupt[6]  = irq_6;
-	interrupt[7]  = irq_7 | gus_irq;
+	interrupt[7]  = irq_7 | (gus_irq & (gus_irq_sel == 3'd4));
 	interrupt[8]  = irq_8;
-	interrupt[9]  = irq_9 | irq_2;
+	interrupt[9]  = irq_9 | irq_2 | (gus_irq & (gus_irq_sel == 3'd1));
 	interrupt[10] = irq_10;
+	interrupt[11] = (gus_irq & (gus_irq_sel == 3'd5));
 	interrupt[12] = irq_12;
 	interrupt[13] = irq_13;
 	interrupt[14] = irq_14;
