@@ -327,7 +327,10 @@ reg [31:0] pt_cur_src;
 reg        pt_cur_bit;
 reg        pt_newline;
 
-reg [23:0] cur_src_baddr;
+wire        addr_is_src  = (eng_state == E_RD_SRC) || (eng_state == E_RD_SRC_W);
+wire [11:0] addr_x_in    = addr_is_src ? ((op_kind == OP_PAT) ? (sx_start + {9'd0, dx_pos[2:0]}) : sx) : dx_pos;
+wire [11:0] addr_y_in    = addr_is_src ? ((op_kind == OP_PAT) ? (sy       + {9'd0, dy_pos[2:0]}) : sy) : dy_pos;
+wire [23:0] shared_baddr = calc_byte_addr(addr_x_in, addr_y_in, screen_width_sel, color_depth);
 reg [23:0] cur_dst_baddr;
 reg [15:0] cur_mix;
 reg [31:0] cur_srcval;
@@ -863,7 +866,7 @@ always @(posedge clk) begin
             end
 
             E_STEP: begin
-                tmp_baddr = calc_byte_addr(dx_pos, dy_pos, screen_width_sel, color_depth);
+                tmp_baddr = shared_baddr;
                 boff      = tmp_baddr[2:0];
 
                 if (fast_en && op_kind == OP_RECT) begin
@@ -920,10 +923,6 @@ always @(posedge clk) begin
                 end else begin
                     cur_dst_baddr <= tmp_baddr;
                     if (op_kind == OP_BLIT || op_kind == OP_PAT) begin
-                        cur_src_baddr <= calc_byte_addr(
-                            (op_kind == OP_PAT) ? (sx_start + {9'd0, dx_pos[2:0]}) : sx,
-                            (op_kind == OP_PAT) ? (sy       + {9'd0, dy_pos[2:0]}) : sy,
-                            screen_width_sel, color_depth);
                         eng_state <= E_RD_SRC;
                     end else begin
                         next_mix = (op_kind == OP_PT && pt_is_mono) ? (pt_cur_bit ? foremix : backmix) : foremix;
@@ -956,9 +955,9 @@ always @(posedge clk) begin
             end
 
             E_RD_SRC: begin
-                if (rc_valid && rc_tag == cur_src_baddr[21:3]) begin : src_hit_eval
+                if (rc_valid && rc_tag == shared_baddr[21:3]) begin : src_hit_eval
                     reg [31:0] spx;
-                    spx = extract_pixel(rc_data, cur_src_baddr[2:0], color_depth);
+                    spx = extract_pixel(rc_data, shared_baddr[2:0], color_depth);
                     if (mix_sel == 2'd3) begin
                         if (op_kind == OP_PAT)
                             next_mix = ((spx & readmask & dmask) == (readmask & dmask)) ? foremix : backmix;
@@ -996,7 +995,7 @@ always @(posedge clk) begin
                     if (start_ok) begin
                         ddr_own  <= 1'b1;
                         ddr_rd   <= 1'b1;
-                        ddr_addr <= FB_BASE_WORDS | {10'd0, cur_src_baddr[21:3]};
+                        ddr_addr <= FB_BASE_WORDS | {10'd0, shared_baddr[21:3]};
                     end
                 end else if (!ddr_busy) begin
                     ddr_rd    <= 1'b0;
@@ -1008,7 +1007,7 @@ always @(posedge clk) begin
                 if (ddr_dout_ready) begin
                     ddr_own   <= 1'b0;
                     rc_valid  <= 1'b1;
-                    rc_tag    <= cur_src_baddr[21:3];
+                    rc_tag    <= shared_baddr[21:3];
                     rc_data   <= ddr_dout;
                     eng_state <= E_RD_SRC;
                 end
