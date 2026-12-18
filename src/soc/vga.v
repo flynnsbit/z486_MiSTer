@@ -223,6 +223,19 @@ module vga #(
 	input       [1:0]   video_card_mode,    // 0=ET4000AX, 1=S3 Trio64, 2=S3 Vision864, 3=Standard VGA
 	output              vga_lfb_en,
 	output      [9:0]   vga_lfb_base,
+	output              s3_mmio_en,
+	output              s3_new_mmio_en,
+	output      [2:0]   s3_width_sel,
+	output      [1:0]   s3_color_depth,
+	output              s3_32bpp,
+	output              s3_hgc_en,
+	output     [10:0]   s3_hgc_orgx,
+	output     [10:0]   s3_hgc_orgy,
+	output      [5:0]   s3_hgc_posx,
+	output      [5:0]   s3_hgc_posy,
+	output     [11:0]   s3_hgc_startaddr,
+	output     [23:0]   s3_hgc_fore,
+	output     [23:0]   s3_hgc_back,
 
 	output reg [19:0]   vga_start_addr,
 	output reg  [5:0]   vga_wr_seg,
@@ -631,7 +644,12 @@ reg [7:0] s3_lock1, s3_lock2;
 wire s3_u1 = (s3_lock1 == 8'h48);
 wire s3_u2 = (s3_lock2[7] && s3_lock2[5]); // 0xA0 or 0xA5
 reg [7:0] s3_cr31, s3_cr35, s3_cr36, s3_cr37;
-reg [7:0] s3_cr50, s3_cr51, s3_cr58, s3_cr59, s3_cr5a, s3_cr5d, s3_cr5e, s3_cr67;
+reg [7:0] s3_cr45, s3_cr50, s3_cr51, s3_cr53, s3_cr55, s3_cr58, s3_cr59, s3_cr5a, s3_cr5d, s3_cr5e, s3_cr67;
+reg [10:0] s3_hgc_orgx_r, s3_hgc_orgy_r;
+reg [11:0] s3_hgc_start_r;
+reg  [5:0] s3_hgc_posx_r, s3_hgc_posy_r;
+reg [23:0] s3_hgc_fore_r, s3_hgc_back_r;
+reg  [1:0] s3_hgc_fpos, s3_hgc_bpos;
 reg [5:0] s3_bank;
 (* ramstyle = "MLAB, no_rw_check" *) reg [7:0] s3_cr_ram [0:63]; // CR30..CR6F general scratch storage
 
@@ -643,9 +661,21 @@ always @(posedge clk_sys) begin
 		s3_cr35  <= 8'h00;
 		s3_cr36  <= 8'h9A; // 2 MB DRAM (100), VLB bus (10), 1-cycle FPM/EDO
 		s3_cr37  <= 8'hFB;
+		s3_cr45  <= 8'h00;
 		s3_cr50  <= 8'h00;
 		s3_cr51  <= 8'h00;
+		s3_cr53  <= 8'h00;
+		s3_cr55  <= 8'h00;
 		s3_cr58  <= 8'h00;
+		s3_hgc_orgx_r  <= 11'd0;
+		s3_hgc_orgy_r  <= 11'd0;
+		s3_hgc_start_r <= 12'd0;
+		s3_hgc_posx_r  <= 6'd0;
+		s3_hgc_posy_r  <= 6'd0;
+		s3_hgc_fore_r  <= 24'hFFFFFF;
+		s3_hgc_back_r  <= 24'h000000;
+		s3_hgc_fpos    <= 2'd0;
+		s3_hgc_bpos    <= 2'd0;
 		s3_cr59  <= 8'h0F; // default LFB 0x0F800000
 		s3_cr5a  <= 8'h80;
 		s3_cr5d  <= 8'h00;
@@ -665,8 +695,37 @@ always @(posedge clk_sys) begin
 					7'h35: begin s3_cr35 <= io_writedata & 8'hF0; s3_bank[3:0] <= io_writedata[3:0]; end
 					7'h36: s3_cr36 <= io_writedata;
 					7'h37: s3_cr37 <= io_writedata;
+					7'h45: s3_cr45 <= io_writedata;
+					7'h46: s3_hgc_orgx_r[10:8]  <= io_writedata[2:0];
+					7'h47: s3_hgc_orgx_r[7:0]   <= io_writedata;
+					7'h48: s3_hgc_orgy_r[10:8]  <= io_writedata[2:0];
+					7'h49: s3_hgc_orgy_r[7:0]   <= io_writedata;
+					7'h4a: begin
+						case(s3_hgc_fpos)
+							2'd0: s3_hgc_fore_r[7:0]   <= io_writedata;
+							2'd1: s3_hgc_fore_r[15:8]  <= io_writedata;
+							2'd2: s3_hgc_fore_r[23:16] <= io_writedata;
+							default: s3_hgc_fore_r[7:0] <= io_writedata;
+						endcase
+						s3_hgc_fpos <= (s3_hgc_fpos >= 2'd2) ? 2'd0 : (s3_hgc_fpos + 2'd1);
+					end
+					7'h4b: begin
+						case(s3_hgc_bpos)
+							2'd0: s3_hgc_back_r[7:0]   <= io_writedata;
+							2'd1: s3_hgc_back_r[15:8]  <= io_writedata;
+							2'd2: s3_hgc_back_r[23:16] <= io_writedata;
+							default: s3_hgc_back_r[7:0] <= io_writedata;
+						endcase
+						s3_hgc_bpos <= (s3_hgc_bpos >= 2'd2) ? 2'd0 : (s3_hgc_bpos + 2'd1);
+					end
+					7'h4c: s3_hgc_start_r[11:8] <= io_writedata[3:0];
+					7'h4d: s3_hgc_start_r[7:0]  <= io_writedata;
+					7'h4e: s3_hgc_posx_r        <= io_writedata[5:0];
+					7'h4f: s3_hgc_posy_r        <= io_writedata[5:0];
 					7'h50: s3_cr50 <= io_writedata;
 					7'h51: begin s3_cr51 <= io_writedata & 8'hC0; s3_bank[5:4] <= io_writedata[3:2]; end
+					7'h53: s3_cr53 <= io_writedata;
+					7'h55: s3_cr55 <= io_writedata;
 					7'h58: s3_cr58 <= io_writedata;
 					7'h59: s3_cr59 <= io_writedata;
 					7'h5a: s3_cr5a <= io_writedata;
@@ -678,11 +737,30 @@ always @(posedge clk_sys) begin
 				endcase
 			end
 		end
+	end else if(is_s3 && (io_b_read_valid || io_d_read_valid) && io_address == 4'h5 && crtc_io_index == 7'h45) begin
+		s3_hgc_fpos <= 2'd0;
+		s3_hgc_bpos <= 2'd0;
 	end
 end
 
-assign vga_lfb_en   = is_s3 && s3_cr58[4];
-assign vga_lfb_base = { s3_cr59, s3_cr5a[7:6] };
+assign vga_lfb_en       = is_s3 && s3_cr58[4];
+assign vga_lfb_base     = { s3_cr59, s3_cr5a[7:6] };
+assign s3_mmio_en       = is_s3 && s3_cr53[4];
+assign s3_new_mmio_en   = is_s3 && s3_cr53[3];
+assign s3_width_sel     = { s3_cr50[7:6], s3_cr50[0] };
+assign s3_color_depth   = (s3_cr67[7:4] == 4'h3) ? 2'd1 :
+                          (s3_cr67[7:4] == 4'h5 || s3_cr50[5:4] == 2'd1) ? 2'd2 :
+                          (s3_cr67[7:4] == 4'hD || s3_cr50[5:4] == 2'd2 || s3_cr50[5:4] == 2'd3) ? 2'd3 :
+                          2'd0;
+assign s3_32bpp         = is_s3 && (s3_color_depth == 2'd3);
+assign s3_hgc_en        = is_s3 && s3_cr45[0];
+assign s3_hgc_orgx      = s3_hgc_orgx_r;
+assign s3_hgc_orgy      = s3_hgc_orgy_r;
+assign s3_hgc_posx      = s3_hgc_posx_r;
+assign s3_hgc_posy      = s3_hgc_posy_r;
+assign s3_hgc_startaddr = s3_hgc_start_r;
+assign s3_hgc_fore      = s3_hgc_fore_r;
+assign s3_hgc_back      = s3_hgc_back_r;
 `ifdef VERILATOR
 reg s3_trace_en = 1'b0;
 initial s3_trace_en = $test$plusargs("s3_trace");
@@ -800,6 +878,8 @@ always @(*) begin
 		6'h16: host_io_read_crtc = crtc_vertical_blanking_end;
 		6'h17: host_io_read_crtc = { crtc_timing_enable, crtc_address_byte, crtc_address_bit0, 1'b0, crtc_not_impl_address_clk_div_2, crtc_not_impl_scan_line_clk_div_2, crtc_address_bit14, crtc_address_bit13 };
 		6'h18: host_io_read_crtc = crtc_line_compare[7:0];
+		7'h24,
+		7'h26: host_io_read_crtc = is_s3 ? { attrib_flip_flop, 1'b0, attrib_pas, attrib_io_index } : 8'h00;
 		7'h2d: host_io_read_crtc = is_s3 ? 8'h88 : 8'h00;
 		7'h2e: host_io_read_crtc = is_s3 ? (is_s3_trio64 ? 8'h11 : 8'hC0) : 8'h00;
 		7'h2f: host_io_read_crtc = 8'h00;
@@ -814,8 +894,21 @@ always @(*) begin
 		7'h38: host_io_read_crtc = is_s3 ? s3_lock1 : 8'h00;
 		7'h39: host_io_read_crtc = is_s3 ? s3_lock2 : 8'h00;
 		7'h3f: host_io_read_crtc = is_s3 ? s3_cr_ram_q : (is_et4k ? crtc_reg3f : 8'h00);
+		7'h45: host_io_read_crtc = is_s3 ? (s3_cr45 | 8'hA0) : 8'h00;
+		7'h46: host_io_read_crtc = is_s3 ? {5'd0, s3_hgc_orgx_r[10:8]} : 8'h00;
+		7'h47: host_io_read_crtc = is_s3 ? s3_hgc_orgx_r[7:0] : 8'h00;
+		7'h48: host_io_read_crtc = is_s3 ? {5'd0, s3_hgc_orgy_r[10:8]} : 8'h00;
+		7'h49: host_io_read_crtc = is_s3 ? s3_hgc_orgy_r[7:0] : 8'h00;
+		7'h4a: host_io_read_crtc = is_s3 ? ((s3_hgc_fpos==2'd0) ? s3_hgc_fore_r[7:0] : (s3_hgc_fpos==2'd1) ? s3_hgc_fore_r[15:8] : s3_hgc_fore_r[23:16]) : 8'h00;
+		7'h4b: host_io_read_crtc = is_s3 ? ((s3_hgc_bpos==2'd0) ? s3_hgc_back_r[7:0] : (s3_hgc_bpos==2'd1) ? s3_hgc_back_r[15:8] : s3_hgc_back_r[23:16]) : 8'h00;
+		7'h4c: host_io_read_crtc = is_s3 ? {4'd0, s3_hgc_start_r[11:8]} : 8'h00;
+		7'h4d: host_io_read_crtc = is_s3 ? s3_hgc_start_r[7:0] : 8'h00;
+		7'h4e: host_io_read_crtc = is_s3 ? {2'd0, s3_hgc_posx_r} : 8'h00;
+		7'h4f: host_io_read_crtc = is_s3 ? {2'd0, s3_hgc_posy_r} : 8'h00;
 		7'h50: host_io_read_crtc = is_s3 ? s3_cr50 : 8'h00;
 		7'h51: host_io_read_crtc = is_s3 ? {s3_cr51[7:6], 1'b0, crtc_address_offset[8], s3_bank[5:4], crtc_address_start[17:16]} : 8'h00;
+		7'h53: host_io_read_crtc = is_s3 ? s3_cr53 : 8'h00;
+		7'h55: host_io_read_crtc = is_s3 ? s3_cr55 : 8'h00;
 		7'h58: host_io_read_crtc = is_s3 ? s3_cr58 : 8'h00;
 		7'h59: host_io_read_crtc = is_s3 ? s3_cr59 : 8'h00;
 		7'h5a: host_io_read_crtc = is_s3 ? s3_cr5a : 8'h00;
@@ -901,7 +994,10 @@ always @(posedge clk_vga) begin
 	end
 end
 
-wire [4:0] clock_select = is_s3 ? {3'd0, general_clock_select} : {crtc_reg31[7:6],crtc_reg34[1],general_clock_select};
+wire [1:0] s3_pll_clk = (crtc_horizontal_display_size >= 8'd120) ? 2'd2 :
+                        (crtc_horizontal_display_size >= 8'd95)  ? 2'd3 : 2'd0;
+wire [4:0] clock_select = is_s3 ? {3'd0, (general_clock_select == 2'd3) ? s3_pll_clk : general_clock_select}
+                                : {crtc_reg31[7:6],crtc_reg34[1],general_clock_select};
 reg [27:0] pixclk_orig;
 // Native 24bpp: the BIOS mode counts one byte per dot (1920 dots per 640-pixel
 // line, 298-character total) on the 36 MHz clock, a 15 kHz line rate. A real card
@@ -1202,7 +1298,7 @@ always @(posedge clk_sys) begin
 		end
 	end
 end
-assign vga_dac_565 = is_s3 ? (s3_cr67[7:4] == 4'h5) : (hidac_cmd[7] ? hidac_cmd[6] : (hidac_ext3 == 8'h03));
+assign vga_dac_565 = is_s3 ? ((s3_cr67[7:4] == 4'h5) || (s3_cr67[7:4] == 4'h0 && s3_cr50[5:4] == 2'd1)) : (hidac_cmd[7] ? hidac_cmd[6] : (hidac_ext3 == 8'h03));
 
 reg       dac_is_read;
 always @(posedge clk_sys) begin
@@ -2493,7 +2589,10 @@ end
 // character later, as on that card. (native 24bpp: a character is 8 of the tripled
 // dots; the delay gets 9, the next figure that keeps a pixel's three dots on the pixel
 // clock enable, 31 + 2 being a multiple of 3 again.)
-wire [7:0] dac_dots  = fb_native24 ? 8'd9 : (seq_8dot_char ? 8'd8 : 8'd9) << ({1'b0, seq_dotclock_divided} + attrib_pelclock_div2);   // 8, 16 (graphics), 9, 18 (text)
+wire s3_svga_active = is_s3 && attrib_graphic_mode && (s3_cr31[3] || s3_cr58[4] || s3_cr53[4]) &&
+                      ((crtc_horizontal_display_size >= 8'd79) || (crtc_vertical_display_size >= 11'd399) || (s3_color_depth != 2'd0));
+wire pel_div2_eff = s3_svga_active ? 1'b0 : attrib_pelclock_div2;
+wire [7:0] dac_dots  = fb_native24 ? 8'd9 : (seq_8dot_char ? 8'd8 : 8'd9) << ({1'b0, seq_dotclock_divided} + pel_div2_eff);   // 8, 16 (graphics), 9, 18 (text)
 // One less than the dot count above: the delay line's read is registered once more below (the RAM's
 // output register, then the output registers), so the picture keeps the position it had.
 wire [7:0] vid_dots  = (fb_native24 ? 8'd22 : ((seq_8dot_char ? 8'd24 : 8'd36) << seq_dotclock_divided) - 8'd1) + dac_dots;   // without the DAC's share: 23, 47 (graphics), 35, 71 (text)
@@ -2554,21 +2653,20 @@ assign vga_dot_ce = render_ce_reg;
 
 assign vga_ce = render_ce_reg & (
 	(fb_native16)         ? fb_pix_ce : // native 16bpp: one dot per pixel; 24bpp: one per three dots
-	(vga_flags[1:0] == 3) ? ce_div3 : 
+	((vga_flags[1:0] == 3) && !s3_32bpp) ? ce_div3 : 
 	                        ~vga_lores | (                                                                                     // when in vga_lores mode (not 4x mode)...
 	                                        ~(render_vertical_doublescan & vert_cnt[0]) &                                      // undo vertical doublescan when active (omits odd lines)
-	                                        (attrib_pelclock_div2 ? pel_color_8bit_cnt : ~seq_dotclock_divided | ~dot_cnt_div) // undo horizontal pixel doubling when active (omits doubled pixels)
+	                                        (pel_div2_eff ? pel_color_8bit_cnt : ~seq_dotclock_divided | ~dot_cnt_div) // undo horizontal pixel doubling when active (omits doubled pixels)
 	                                     )
 );
 
 //------------------------------------------------------------------------------
 
-wire s3_svga_active = is_s3 && attrib_graphic_mode && (s3_cr31[3] || s3_cr58[4]) && ((crtc_horizontal_display_size >= 8'd79) || (crtc_vertical_display_size >= 11'd399) || (s3_cr67[7:4] != 4'h0));
 wire [1:0] s3_bpp_flags =
-	~s3_svga_active                  ? 2'b00 : // standard VGA text/Mode13h/ModeX
-	(s3_cr67[7:4] == 4'h3 || s3_cr67[7:4] == 4'h5) ? 2'b10 : // 15/16bpp
-	(s3_cr67[7:4] == 4'hD)           ? 2'b11 : // 24bpp
-	                                   2'b01 ; // 8bpp SVGA
+	~s3_svga_active          ? 2'b00 : // standard VGA text/Mode13h/ModeX
+	(s3_color_depth == 2'd1 || s3_color_depth == 2'd2) ? 2'b10 : // 15/16bpp
+	(s3_color_depth == 2'd3) ? 2'b11 : // 32bpp
+	                           2'b01 ; // 8bpp SVGA
 
 always @(posedge clk_sys) begin
 	vga_rd_seg     <= is_s3 ? s3_bank : (is_et4k ? seg_rd : 6'd0);
@@ -2580,7 +2678,7 @@ always @(posedge clk_sys) begin
 	vga_stride     <= crtc_address_offset;
 	vga_height     <= (crtc_vertical_display_size <= crtc_vertical_blanking_start) ? crtc_vertical_display_size + 1'd1 : crtc_vertical_blanking_start + 1'd1;
 	vga_flags      <= { vertical_doublescan,                        // vga_flags[3]   = vertical doublescan
-	                    attrib_pelclock_div2,                       // vga_flags[2]   = 256-color
+	                    pel_div2_eff,                               // vga_flags[2]   = 256-color (Mode 13h only, 0 in S3 SVGA)
 	                                                                // vga_flags[1:0] = color bit depth
 	                    is_s3 ? s3_bpp_flags :
 	                    ~is_et4k ?                         2'b00 :  // Standard VGA

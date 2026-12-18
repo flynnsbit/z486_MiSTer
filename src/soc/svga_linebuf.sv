@@ -73,6 +73,16 @@ module svga_linebuf
 	input       [8:0] stride_words,    // CRTC offset register = line stride in 64-bit words
 	input       [8:0] width_words,     // displayed width in 64-bit words (8 bytes each)
 
+	// S3 64x64 2bpp Hardware Cursor (CR45..CR4F)
+	input             hgc_en,
+	input      [10:0] hgc_orgx,
+	input      [10:0] hgc_orgy,
+	input       [5:0] hgc_posx,
+	input       [5:0] hgc_posy,
+	input      [11:0] hgc_startaddr,
+	input      [23:0] hgc_fore,
+	input      [23:0] hgc_back,
+
 	output      [7:0] pixel,           // 8bpp: DAC index of the dot being displayed
 	output     [23:0] rgb,             // 16/24bpp: colour of the dot being displayed
 	output reg        pix_ce,          // 24bpp: a new pixel starts on this dot (pixel clock enable); else 1
@@ -124,7 +134,9 @@ reg [10:0] x_cnt;       // dot index within the display window
 reg        y_par;       // buffer half of the line being displayed
 reg  [9:0] vis_line;    // index of the raster line being displayed
 reg  [2:0] byte_sel;    // 8bpp: byte of the buffer word for the current dot
-reg  [1:0] hw_sel;      // 16bpp: half-word of the buffer word for the current dot
+reg  [1:0] hw_sel;
+reg        dw_sel;
+reg [10:0] x_disp;      // 16bpp: half-word of the buffer word for the current dot
 // The first displayed dot of every line starts pixel 0 with phase 0. The phase counters
 // run freely through blanking (the framework wants the pixel clock enable there), and a
 // line that is not a multiple of 3 (or 2) dots long would otherwise shift the pixel grid
@@ -158,7 +170,7 @@ always @(posedge clk) begin
 	if (reset | ~enable) begin
 		x_cnt <= 0; y_par <= 0; vis_line <= 0; nd_d <= 1; vs_d <= 0; dot_ph <= 0;
 		req_valid <= 0; req_line1 <= 0; req_line <= 0; req_buf <= 0; start_lat <= 0;
-		lb_rd_addr <= 0; byte_sel <= 0; hw_sel <= 0; b24_sel <= 0;
+		lb_rd_addr <= 0; byte_sel <= 0; hw_sel <= 0; dw_sel <= 0; x_disp <= 0; b24_sel <= 0;
 		rd2_pending <= 0; rd2_capture <= 0; rgb24 <= 0; px24 <= 10'h3FF; ph24 <= 0; pix_ce <= 1;
 	end
 	else begin
@@ -213,11 +225,17 @@ always @(posedge clk) begin
 						rd2_pending <= 1;
 					end
 				end
+				2'd3: begin                                   // 32bpp: 2 pixels per word
+					lb_rd_addr <= {y_par, x_next[9:1]};
+					dw_sel     <= x_next[0];
+					pix_ce     <= dot_adv;
+				end
 				default: begin                                // 8bpp: 8 pixels per word
 					lb_rd_addr <= {y_par, 1'b0, x_next[10:3]};
 					byte_sel   <= x_next[2:0];
 				end
 			endcase
+			x_disp <= x_next;
 			if (bpp == 2'd0) pix_ce <= dot_adv;
 			if (line_end) begin
 				// line n done: fetch raster line n+2 into the half line n used
@@ -246,8 +264,34 @@ end
 // x[1:0] of word x[9:2] (16bpp). Address and select are registered at the dot's
 // clock enable and the word is on lb_rd_q from that cycle on, so a dot may be a
 // single clock (65 MHz modes on the 85 MHz clock).
-assign pixel = lb_rd_q[byte_sel * 8 +: 8];
-assign rgb   = (bpp == 2'd2) ? rgb24 : rgb16(lb_rd_q[hw_sel * 16 +: 16]);
+wire  [7:0] raw_pixel = lb_rd_q[byte_sel * 8 +: 8];
+wire [23:0] raw_rgb32 = lb_rd_q[{dw_sel, 5'd0} +: 24];
+wire [23:0] raw_rgb   = (bpp == 2'd3) ? raw_rgb32 : (bpp == 2'd2) ? rgb24 : rgb16(lb_rd_q[hw_sel * 16 +: 16]);
+
+// S3 64x64 2bpp Hardware Cursor overlay (double-buffered 128-bit row per scanline)
+reg         hgc_hit [0:1];
+reg  [63:0] hgc_row_lo [0:1];
+reg  [63:0] hgc_row_hi [0:1];
+wire [10:0] hgc_x_end  = hgc_orgx + {5'd0, (6'd63 - hgc_posx)};
+wire        hgc_on_px  = hgc_en && hgc_hit[y_par] && (x_disp >= hgc_orgx) && (x_disp <= hgc_x_end);
+wire  [5:0] hgc_cx     = x_disp[5:0] - hgc_orgx[5:0] + hgc_posx;
+wire [127:0] hgc_row   = {hgc_row_hi[y_par], hgc_row_lo[y_par]};
+wire [31:0] hgc_dw     = hgc_row[{hgc_cx[5:4], 5'd0} +: 32];
+wire  [2:0] hgc_bpos   = 3'd7 - hgc_cx[2:0];
+wire        hgc_bit_a  = hgc_dw[{1'b0, hgc_cx[3], hgc_bpos}];
+wire        hgc_bit_b  = hgc_dw[{1'b1, hgc_cx[3], hgc_bpos}];
+wire [23:0] hgc_fg_rgb = (bpp == 2'd1) ? rgb16(hgc_fore[15:0]) : hgc_fore;
+wire [23:0] hgc_bg_rgb = (bpp == 2'd1) ? rgb16(hgc_back[15:0]) : hgc_back;
+
+assign pixel = !hgc_on_px ? raw_pixel :
+               ({hgc_bit_a, hgc_bit_b} == 2'b00) ? hgc_back[7:0] :
+               ({hgc_bit_a, hgc_bit_b} == 2'b01) ? hgc_fore[7:0] :
+               ({hgc_bit_a, hgc_bit_b} == 2'b11) ? ~raw_pixel    : raw_pixel;
+
+assign rgb   = !hgc_on_px ? raw_rgb :
+               ({hgc_bit_a, hgc_bit_b} == 2'b00) ? hgc_bg_rgb :
+               ({hgc_bit_a, hgc_bit_b} == 2'b01) ? hgc_fg_rgb :
+               ({hgc_bit_a, hgc_bit_b} == 2'b11) ? ~raw_rgb   : raw_rgb;
 
 // 16bpp word -> RGB888 (top bits replicated), same interpretation as the HPS scaler
 function [23:0] rgb16(input [15:0] w);
@@ -263,11 +307,18 @@ function [23:0] rgb16(input [15:0] w);
 endfunction
 
 //------------------------------------------------------------------------------ fetch engine
-localparam S_IDLE = 2'd0, S_ISSUE = 2'd1, S_DATA = 2'd2;
-reg  [1:0] state;
+localparam [2:0] S_IDLE = 3'd0, S_ISSUE = 3'd1, S_DATA = 3'd2, S_HGC_ISSUE = 3'd3, S_HGC_DATA = 3'd4;
+reg  [2:0] state;
 reg [28:0] cur_addr;
 reg  [8:0] words_left;
 reg  [7:0] burst_left;
+reg        hgc_fetch_need;
+reg        hgc_fetch_buf;
+reg  [5:0] hgc_fetch_row;
+reg        hgc_fetch_word;
+
+wire [10:0] hgc_y_end   = hgc_orgy + {5'd0, (6'd63 - hgc_posy)};
+wire        hgc_y_match = hgc_en && ({1'b0, req_line} >= hgc_orgy) && ({1'b0, req_line} <= hgc_y_end);
 
 assign owner = (state != S_IDLE);
 
@@ -277,28 +328,30 @@ always @(posedge clk) begin
 	if (reset | ~enable) begin
 		state <= S_IDLE; ddr_rd <= 0; ddr_burstcnt <= 8'd8; ddr_addr <= 0;
 		words_left <= 0; burst_left <= 0; cur_addr <= 0; lb_wr_addr <= 0; lb_wr_addr_q <= 0;
+		hgc_fetch_need <= 0; hgc_fetch_buf <= 0; hgc_fetch_row <= 0; hgc_fetch_word <= 0;
+		hgc_hit[0] <= 0; hgc_hit[1] <= 0;
 	end
 	else begin
 		case (state)
 			S_IDLE: begin
 				ddr_rd <= 0;
 				if (req_valid & ~req_taken & ~ddr_busy) begin
-					req_taken  <= 1;
-					// row pitch = the offset register in 8-byte units in every framebuffer mode
-					// (320x200 hi-colour has offset 80 = 640 bytes, halved dot clock, 40 chars)
-					cur_addr   <= FB_BASE_WORDS + {10'd0, start_lat[19:1]} + req_line * stride_words;
-					// 16bpp: the CRTC counts pixels, a line is twice the words; 8/24bpp: it
-					// counts bytes, width_words is already the line length
-					words_left <= (bpp == 2'd1) ? {width_words[7:0], 1'b0} : width_words;
-					lb_wr_addr <= {req_buf, 9'd0};
-					state      <= S_ISSUE;
+					req_taken      <= 1;
+					cur_addr       <= FB_BASE_WORDS + {10'd0, start_lat[19:1]} + req_line * stride_words;
+					words_left     <= (bpp == 2'd3) ? {width_words[6:0], 2'b00} :
+					                  (bpp == 2'd1) ? {width_words[7:0], 1'b0} : width_words;
+					lb_wr_addr     <= {req_buf, 9'd0};
+					hgc_hit[req_buf] <= hgc_y_match;
+					hgc_fetch_need <= hgc_y_match;
+					hgc_fetch_buf  <= req_buf;
+					hgc_fetch_row  <= req_line[5:0] - hgc_orgy[5:0] + hgc_posy;
+					state          <= S_ISSUE;
 				end
 			end
 			S_ISSUE: begin
-				// one burst of up to 8 words; hold rd until the DDR accepts it
 				if (words_left == 0) begin
 					ddr_rd <= 0;
-					state  <= S_IDLE;
+					state  <= hgc_fetch_need ? S_HGC_ISSUE : S_IDLE;
 				end
 				else if (~ddr_rd) begin
 					ddr_addr     <= cur_addr;
@@ -321,6 +374,30 @@ always @(posedge clk) begin
 					lb_wr_addr   <= lb_wr_addr + 1'd1;
 					burst_left   <= burst_left - 1'd1;
 					if (burst_left == 8'd1) state <= S_ISSUE;
+				end
+			end
+			S_HGC_ISSUE: begin
+				if (~ddr_rd) begin
+					ddr_addr       <= FB_BASE_WORDS + {10'd0, hgc_startaddr, 7'd0} + {22'd0, hgc_fetch_row, 1'b0};
+					ddr_burstcnt   <= 8'd2;
+					hgc_fetch_word <= 1'b0;
+					ddr_rd         <= 1;
+				end
+				else if (~ddr_busy) begin
+					ddr_rd <= 0;
+					state  <= S_HGC_DATA;
+				end
+			end
+			S_HGC_DATA: begin
+				if (ddr_dout_ready) begin
+					if (!hgc_fetch_word) begin
+						hgc_row_lo[hgc_fetch_buf] <= ddr_dout;
+						hgc_fetch_word            <= 1'b1;
+					end else begin
+						hgc_row_hi[hgc_fetch_buf] <= ddr_dout;
+						hgc_fetch_need            <= 1'b0;
+						state                     <= S_IDLE;
+					end
 				end
 			end
 			default: state <= S_IDLE;

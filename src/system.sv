@@ -169,7 +169,9 @@ module system (
 	input              video_vodd,	// TV output: odd row count (interlace)
 	input              video_fb_native,	// native analog output of the 8/16bpp framebuffer modes
 	input        [1:0] video_fb_bpp,	// framebuffer depth: 0 = 8, 1 = 16, 2 = 24 bits per pixel
-	output             video_dac_565,	// 16bpp framebuffer is 5:6:5 (from the HiColor DAC command register)
+	output             video_dac_565,
+	output wire        video_s3_hgc_en,
+	output wire        video_s3_32bpp,	// 16bpp framebuffer is 5:6:5 (from the HiColor DAC command register)
 	input              video_scanline_req,
 	output             video_scanline_ready,
 	input              video_scanline_frame_start,
@@ -284,6 +286,7 @@ parameter VGA_USE_URAM = 1'b0;
 parameter VGA_ONDEMAND_SCANOUT = 1'b0;
 parameter ENABLE_VOODOO = 1'b0;
 parameter ENABLE_GUS = 1'b0;      // Gravis UltraSound (proof of concept; sample memory in the DDR3)
+parameter ENABLE_S3_ACCEL = 1'b0; // S3 Vision864/Trio64 8514/A 2D accelerator (uses DDR3 slot when ENABLE_GUS==0)
 parameter bit ENABLE_HW_DEBUG = 1'b0;
 localparam [6:0] CPU_CLOCK_MHZ = SYS_FREQ / 1_000_000;
 
@@ -555,7 +558,31 @@ wire  [1:0] video_read_plane;
 wire  [1:0] video_write_mode;
 wire        vga_lfb_en;
 wire  [9:0] vga_lfb_base;
+wire        s3_mmio_en, s3_new_mmio_en;
+wire  [2:0] s3_width_sel;
+wire  [1:0] s3_color_depth;
+wire        s3_32bpp_w;
+wire        s3_hgc_en_w;
+wire [10:0] s3_hgc_orgx, s3_hgc_orgy;
+wire  [5:0] s3_hgc_posx, s3_hgc_posy;
+wire [11:0] s3_hgc_startaddr;
+wire [23:0] s3_hgc_fore, s3_hgc_back;
+assign video_s3_hgc_en = s3_hgc_en_w;
+assign video_s3_32bpp  = s3_32bpp_w;
 wire        is_s3_card = (video_card_mode == 2'd1) || (video_card_mode == 2'd2);
+wire        s3_accel_on = ENABLE_S3_ACCEL && !ENABLE_GUS && is_s3_card;
+
+// S3 accelerator CPU access wires (I/O + MMIO -> single unified port)
+wire        s3_io_req, s3_io_wr;
+wire [15:0] s3_io_addr;
+wire  [3:0] s3_io_be;
+wire [31:0] s3_io_wdata;
+wire        s3_mmio_req, s3_mmio_wr;
+wire [15:0] s3_mmio_addr;
+wire  [3:0] s3_mmio_be;
+wire [31:0] s3_mmio_wdata;
+wire        s3_cpu_wait, s3_cpu_rvalid, s3_accel_busy;
+wire [31:0] s3_cpu_rdata;
 // SVGA framebuffer descriptor wires (video_*) are now module outputs.
 
 // ============================================================================
@@ -813,6 +840,17 @@ main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX)) main_memory (
 	.vga_fb_en         (vga_fb_en),
 	.vga_lfb_en        (vga_lfb_en),
 	.vga_lfb_base      (vga_lfb_base),
+	.s3_mmio_en        (s3_accel_on && s3_mmio_en),
+	.s3_new_mmio_en    (s3_accel_on && s3_new_mmio_en),
+	.s3_accel_busy     (s3_accel_busy),
+	.s3_mmio_req       (s3_mmio_req),
+	.s3_mmio_wr        (s3_mmio_wr),
+	.s3_mmio_addr      (s3_mmio_addr),
+	.s3_mmio_be        (s3_mmio_be),
+	.s3_mmio_wdata     (s3_mmio_wdata),
+	.s3_mmio_wait      (s3_cpu_wait),
+	.s3_mmio_rdata     (s3_cpu_rdata),
+	.s3_mmio_rvalid    (s3_cpu_rvalid),
 	.vga_chain4        (video_chain4),
 	.vga_map_mask      (video_map_mask),
 	.vga_read_plane    (video_read_plane),
@@ -978,6 +1016,16 @@ iobus_adapter #(
     .ide_hold          (ide0_wait | ide1_wait |
                         (iobus_ide_read && ((ide0_cs && ide0_nodata) || (ide1_cs && ide1_nodata)))),
     .vga_wr_pending    (vga_wr_pending),
+    // S3 8514/A 32-bit native I/O
+    .s3_accel_en       (s3_accel_on),
+    .s3_io_req         (s3_io_req),
+    .s3_io_wr          (s3_io_wr),
+    .s3_io_addr        (s3_io_addr),
+    .s3_io_be          (s3_io_be),
+    .s3_io_wdata       (s3_io_wdata),
+    .s3_io_wait        (s3_cpu_wait),
+    .s3_io_rdata       (s3_cpu_rdata),
+    .s3_io_rvalid      (s3_cpu_rvalid),
     // Direct-handled (unused)
     .direct_readdata   (8'hFF),
     .direct_handled    (1'b0)
@@ -1262,6 +1310,14 @@ svga_linebuf svga_linebuf
 	.start_addr     (video_start_addr),
 	.stride_words   (video_stride),
 	.width_words    (video_width),
+	.hgc_en         (s3_hgc_en_w),
+	.hgc_orgx       (s3_hgc_orgx),
+	.hgc_orgy       (s3_hgc_orgy),
+	.hgc_posx       (s3_hgc_posx),
+	.hgc_posy       (s3_hgc_posy),
+	.hgc_startaddr  (s3_hgc_startaddr),
+	.hgc_fore       (s3_hgc_fore),
+	.hgc_back       (s3_hgc_back),
 	.pixel          (lf_pixel),
 	.rgb            (lf_rgb),
 	.pix_ce         (lf_pix_ce),
@@ -1350,6 +1406,10 @@ generate if (ENABLE_GUS) begin : g_gus
 		.ddr_dout       (ddram_dout),
 		.ddr_dout_ready (ddram_dout_ready & ~lf_owner)
 	);
+	assign s3_cpu_wait    = 1'b0;
+	assign s3_cpu_rdata   = 32'd0;
+	assign s3_cpu_rvalid  = 1'b0;
+	assign s3_accel_busy  = 1'b0;
 end else begin : g_no_gus
 	assign gus_readdata      = 8'hFF;
 	assign gus_wait          = 1'b0;
@@ -1358,14 +1418,54 @@ end else begin : g_no_gus
 	assign gus_irq_sel       = 3'd0;
 	assign dma_gus_req       = 1'b0;
 	assign dma_gus_writedata = 16'd0;
-	assign gus_active        = 1'b0;
-	assign gus_ddram_addr    = 29'd0;
-	assign gus_ddram_rd      = 1'b0;
-	assign gus_ddram_we      = 1'b0;
-	assign gus_ddram_din     = 64'd0;
-	assign gus_ddram_be      = 8'd0;
 	assign sample_gus_l      = 16'd0;
 	assign sample_gus_r      = 16'd0;
+
+	if (ENABLE_S3_ACCEL) begin : g_s3_accel
+		wire        s3_req   = s3_io_req | s3_mmio_req;
+		wire        s3_wr    = s3_io_req ? s3_io_wr    : s3_mmio_wr;
+		wire [15:0] s3_addr  = s3_io_req ? s3_io_addr  : s3_mmio_addr;
+		wire  [3:0] s3_be    = s3_io_req ? s3_io_be    : s3_mmio_be;
+		wire [31:0] s3_wdata = s3_io_req ? s3_io_wdata : s3_mmio_wdata;
+
+		s3_accel s3_accel_i (
+			.clk              (clk_sys),
+			.reset            (reset | ~boot_done),
+			.enable           (s3_accel_on),
+			.screen_width_sel (s3_width_sel),
+			.color_depth      (s3_color_depth),
+			.cpu_req          (s3_req),
+			.cpu_wr           (s3_wr),
+			.cpu_addr         (s3_addr),
+			.cpu_be           (s3_be),
+			.cpu_wdata        (s3_wdata),
+			.cpu_wait         (s3_cpu_wait),
+			.cpu_rdata        (s3_cpu_rdata),
+			.cpu_rvalid       (s3_cpu_rvalid),
+			.busy             (s3_accel_busy),
+			.start_ok         (~lf_owner & ~mm_active),
+			.ddr_active       (gus_active),
+			.ddr_addr         (gus_ddram_addr),
+			.ddr_din          (gus_ddram_din),
+			.ddr_be           (gus_ddram_be),
+			.ddr_we           (gus_ddram_we),
+			.ddr_rd           (gus_ddram_rd),
+			.ddr_dout         (ddram_dout),
+			.ddr_dout_ready   (ddram_dout_ready & ~lf_owner),
+			.ddr_busy         (ddram_busy | lf_owner)
+		);
+	end else begin : g_no_s3_accel
+		assign gus_active     = 1'b0;
+		assign gus_ddram_addr = 29'd0;
+		assign gus_ddram_rd   = 1'b0;
+		assign gus_ddram_we   = 1'b0;
+		assign gus_ddram_din  = 64'd0;
+		assign gus_ddram_be   = 8'd0;
+		assign s3_cpu_wait    = 1'b0;
+		assign s3_cpu_rdata   = 32'd0;
+		assign s3_cpu_rvalid  = 1'b0;
+		assign s3_accel_busy  = 1'b0;
+	end
 end endgenerate
 
 assign dbg_mm_addr          = mm_addr;
@@ -1659,6 +1759,19 @@ vga #(
 	.video_card_mode   (video_card_mode),
 	.vga_lfb_en        (vga_lfb_en),
 	.vga_lfb_base      (vga_lfb_base),
+	.s3_mmio_en        (s3_mmio_en),
+	.s3_new_mmio_en    (s3_new_mmio_en),
+	.s3_width_sel      (s3_width_sel),
+	.s3_color_depth    (s3_color_depth),
+	.s3_32bpp          (s3_32bpp_w),
+	.s3_hgc_en         (s3_hgc_en_w),
+	.s3_hgc_orgx       (s3_hgc_orgx),
+	.s3_hgc_orgy       (s3_hgc_orgy),
+	.s3_hgc_posx       (s3_hgc_posx),
+	.s3_hgc_posy       (s3_hgc_posy),
+	.s3_hgc_startaddr  (s3_hgc_startaddr),
+	.s3_hgc_fore       (s3_hgc_fore),
+	.s3_hgc_back       (s3_hgc_back),
 	.vga_start_addr    (video_start_addr),
 	.vga_wr_seg        (video_wr_seg),
 	.vga_rd_seg        (video_rd_seg),
@@ -1686,7 +1799,7 @@ vga #(
 	.fb_native         (video_fb_native),
 	.fb_pixel          (lf_pixel),
 	.fb_native16       (video_fb_native & |video_fb_bpp),
-	.fb_native24       (video_fb_native & video_fb_bpp[1]),
+	.fb_native24       (video_fb_native & (video_fb_bpp == 2'd2)),
 	.fb_rgb            (lf_rgb),
 	.fb_pix_ce         (lf_pix_ce),
 	.scanline_req_valid(video_scanline_req),

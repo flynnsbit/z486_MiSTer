@@ -161,7 +161,6 @@ localparam CONF_STR = {
 	"P1oBC,Stereo Mix,none,25%,50%,100%;",
 	"P1oO,SB Swap L/R,Off,On;",
 	"P1OP,MT32 Volume Ctl,MIDI,Line-In;",
-	"P1O[117],Gravis UltraSound,On,Off;",
 	"-;",
 	"P2,Hardware;",
 	"P2o01,Boot 1st,Floppy/Hard Disk,Floppy,Hard Disk,CD-ROM;",
@@ -234,6 +233,8 @@ wire [127:0] status;
 wire         fb_native;              // framebuffer mode rendered natively (svga_linebuf)
 wire   [1:0] fb_bpp;                 // ... at 0 = 8, 1 = 16, 2 = 24 bits per pixel
 wire         video_dac_565;          // HiColor DAC command register: 16bpp framebuffer is 5:6:5
+wire         video_s3_hgc_en;        // S3 64x64 hardware cursor active
+wire         video_s3_32bpp;         // S3 32bpp XRGB8888 mode
 wire  [2:0] cpu_speed_osd = status[100:98]; // Keep status[9:8] aligned with ao486 video flags.
 wire  [1:0] buttons;
 wire [10:0] ps2_key;
@@ -930,7 +931,8 @@ system #(
 	.ENABLE_SHARED_MAILBOX(1'b1),
 	// DE10-Nano deliberately remains the PC-only build.
 	.ENABLE_VOODOO(1'b0),
-	.ENABLE_GUS(1'b1),
+	.ENABLE_GUS(1'b0),
+	.ENABLE_S3_ACCEL(1'b1),
 	.ENABLE_HW_DEBUG(ENABLE_HW_DEBUG)
 ) core (
 	.clk_sys             (clk_cpu),
@@ -1102,6 +1104,8 @@ system #(
 	.video_fb_native     (fb_native),
 	.video_fb_bpp        (fb_bpp),
 	.video_dac_565       (video_dac_565),
+	.video_s3_hgc_en     (video_s3_hgc_en),
+	.video_s3_32bpp      (video_s3_32bpp),
 	.video_scanline_req  (1'b0),
 	.video_scanline_ready(),
 	.video_scanline_frame_start(1'b0),
@@ -1551,7 +1555,7 @@ wire fb16        = ~vga_flags[2] && (vga_flags[1:0] == 2'd2);
 wire [20:0] fb_w24_mul = vga_stride * 21'd2731;
 wire [11:0] fb_width24 = {1'b0, fb_w24_mul[20:10]};   // 9-bit chars x 2731 fits 21 bits
 wire fb24        = ~vga_flags[2] && (vga_flags[1:0] == 2'd3);
-assign fb_bpp     = fb24 ? 2'd2 : fb16 ? 2'd1 : 2'd0;
+assign fb_bpp     = video_s3_32bpp ? 2'd3 : fb24 ? 2'd2 : fb16 ? 2'd1 : 2'd0;
 assign fb_native  = fb_en;
 assign VGA_SCALER = 1'b0;
 assign video_f60  = 1'b0;
@@ -1567,17 +1571,17 @@ always @(posedge clk_sys) begin
 	// within 0.1 for any offset. The CRTC dots are no guide here: the BIOS's
 	// 640x480x24 counts one byte per dot, its 800x600x24 two (a hard-coded 640
 	// showed 800x600x24 as a 1200-wide grey picture)
-	fb_width    <= (vga_flags[1:0] == 2'd3) ? fb_width24 : vga_flags[2] ? {vga_width, 2'b00} : {vga_width, 3'b000};
+	fb_width    <= ((vga_flags[1:0] == 2'd3) && !video_s3_32bpp) ? fb_width24 : vga_flags[2] ? {vga_width, 2'b00} : {vga_width, 3'b000};
 	fb_stride   <= {vga_stride, 3'b000};
 	fb_height   <= vga_flags[3] ? {2'b0, vga_height[10:1]} : {1'b0, vga_height};   // undo vertical doublescan
-	fb_fmt[2:0] <= (vga_flags[1:0] == 2'd3) ? 3'b101 : (vga_flags[1:0] == 2'd2) ? 3'b100 : 3'b011; // 011=8bpp 100=16bpp 101=24bpp
+	fb_fmt[2:0] <= video_s3_32bpp ? 3'b110 : (vga_flags[1:0] == 2'd3) ? 3'b101 : (vga_flags[1:0] == 2'd2) ? 3'b100 : 3'b011; // 011=8bpp 100=16bpp 101=24bpp 110=32bpp
 	// [4] byte order (the framework's "BGR" is the little-endian VESA layout software
 	// writes), [3] 1 = 5:5:5: decided by the DAC command register the BIOS or driver
 	// programs, as on a real card, instead of an OSD option
 	fb_fmt[4:3] <= {1'b1, ~video_dac_565};
 	fb_off      <= vga_off;
 end
-assign FB_EN          = fb_en;
+assign FB_EN          = fb_en && !video_s3_hgc_en;
 assign FB_FORMAT      = fb_fmt;
 assign FB_WIDTH       = fb_width;
 assign FB_HEIGHT      = fb_height;

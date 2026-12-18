@@ -50,6 +50,17 @@ module main_memory #(
     input             vga_fb_en,
     input             vga_lfb_en,
     input      [9:0]  vga_lfb_base,
+    input             s3_mmio_en,
+    input             s3_new_mmio_en,
+    input             s3_accel_busy,
+    output            s3_mmio_req,
+    output            s3_mmio_wr,
+    output     [15:0] s3_mmio_addr,
+    output      [3:0] s3_mmio_be,
+    output     [31:0] s3_mmio_wdata,
+    input             s3_mmio_wait,
+    input      [31:0] s3_mmio_rdata,
+    input             s3_mmio_rvalid,
     input             vga_chain4,
     input      [3:0]  vga_map_mask,
     input      [1:0]  vga_read_plane,
@@ -87,7 +98,9 @@ wire shared_unlock = cpu_write && (cpu_addr[12:0] == 13'd0) &&
 // itself (as ao486, whose CPU address 248 MB is DDR3 0x3F800000). UniVBE
 // finds it there and reports the ET4000/W32 linear aperture at 248 MB; without
 // it the aperture it picks (240 MB) dropped every write. Above any RAM size.
-wire lfb_rgn = vga_lfb_en ? (cpu_addr[31:22] == vga_lfb_base) : (cpu_addr[31:22] == 10'h03E);
+wire s3_mmio_rgn = (s3_mmio_en     && (cpu_addr[31:16] == 16'h000A)) ||
+                   (s3_new_mmio_en && (cpu_addr[31:22] == (vga_lfb_base + 10'd4)));
+wire lfb_rgn = !s3_mmio_rgn && (vga_lfb_en ? (cpu_addr[31:22] == vga_lfb_base) : (cpu_addr[31:22] == 10'h03E));
 
 // Keep the configured guest RAM size as a real decode boundary. CMOS reports
 // the same limit, but the physical SDRAM module may be larger.
@@ -101,7 +114,7 @@ endfunction
 
 // SDRAM path: pass through when not VGA/LFB/shared region and no VGA read/shared op owns cpu_dout
 wire mem_path_busy = (state == VGA_READ) || (state == FB_READ) || (state == FB_READ_WAIT) ||
-                     (state == UNMAPPED_READ) || (state == SHARED_DROP) ||
+                     (state == UNMAPPED_READ) || (state == SHARED_DROP) || (state == S3_MMIO_RD) ||
                      ((state == FB_WRITE) && fb_shared);
 
 assign mem_addr       = cpu_addr;
@@ -109,7 +122,7 @@ assign mem_din        = cpu_din;
 assign mem_be         = cpu_be;
 assign mem_burstcount = cpu_burstcount;
 assign mem_line_read  = cpu_line_read;
-assign mem_valid      = cpu_valid && !vga_rgn && !lfb_rgn && !shared_rgn && !mem_path_busy && ram_address_in_range(cpu_addr, ram_size);
+assign mem_valid      = cpu_valid && !vga_rgn && !lfb_rgn && !s3_mmio_rgn && !shared_rgn && !mem_path_busy && ram_address_in_range(cpu_addr, ram_size);
 assign mem_write      = cpu_write;
 
 // 8-entry Posted VGA/SVGA Write FIFO (1 read port -> 2 M10Ks, 0 duplicate FFs)
@@ -127,20 +140,29 @@ wire vf_full  = (vf_cnt == VF_DEPTH);
 wire [58:0] vf_head = vf_mem[vf_rd_ptr];
 reg fb_wr_hold;  // 1-cycle 64-bit write-combining hold before asserting fb_ddram_we
 
-wire vga_post_req = cpu_valid && cpu_write && (vga_rgn || lfb_rgn) && !shared_rgn &&
+wire s3_mmio_wr_fire = cpu_valid && cpu_write && s3_mmio_rgn && !mem_path_busy && (state == IDLE) && (vf_empty || s3_accel_busy) && !s3_mmio_wait;
+reg [15:0] s3_rd_addr_r;
+reg  [3:0] s3_rd_be_r;
+assign s3_mmio_req   = s3_mmio_wr_fire || (state == S3_MMIO_RD);
+assign s3_mmio_wr    = s3_mmio_wr_fire;
+assign s3_mmio_addr  = (state == S3_MMIO_RD) ? s3_rd_addr_r : cpu_addr[15:0];
+assign s3_mmio_be    = (state == S3_MMIO_RD) ? s3_rd_be_r   : cpu_be;
+assign s3_mmio_wdata = cpu_din;
+
+wire vga_post_req = cpu_valid && cpu_write && (vga_rgn || lfb_rgn) && !s3_mmio_rgn && !shared_rgn &&
                     !mem_path_busy && !vf_full;
 assign vga_wr_pending = !vf_empty || (state == VGA_WRITE) || ((state == FB_WRITE) && !fb_shared);
 
-// CPU acceptance: SDRAM accepted, VGA read/shared accepted, posted VGA/SVGA write accepted, or unmapped drop
-assign cpu_ready      = mem_ready | vga_accepted | vga_post_req |
-                        (cpu_valid && !vga_rgn && !lfb_rgn && !shared_rgn &&
+// CPU acceptance: SDRAM accepted, VGA read/shared accepted, posted VGA/SVGA write accepted, S3 MMIO write, or unmapped drop
+assign cpu_ready      = mem_ready | vga_accepted | vga_post_req | s3_mmio_wr_fire |
+                        (cpu_valid && !vga_rgn && !lfb_rgn && !s3_mmio_rgn && !shared_rgn &&
                          !ram_address_in_range(cpu_addr, ram_size) && !mem_path_busy && state == IDLE);
 assign cpu_resp_valid = mem_resp_valid | vga_dout_ready;
 assign cpu_dout       = vga_dout_ready ? vga_dout : mem_dout;
 assign cpu_line_dout = mem_line_dout;
 assign cpu_line_resp_valid = mem_line_resp_valid;
 
-logic [2:0] state;
+logic [3:0] state;
 localparam IDLE = 0;
 localparam VGA_READ = 1;
 localparam VGA_WRITE = 2;
@@ -149,6 +171,7 @@ localparam FB_READ  = 4;   // issue DDR3 read
 localparam FB_READ_WAIT = 5;   // await read data
 localparam UNMAPPED_READ = 6;
 localparam SHARED_DROP = 7;
+localparam S3_MMIO_RD = 8;
 
 // DDR3 framebuffer write: assert WE while in FB_WRITE (after optional 1-cycle 64-bit combine).
 assign fb_ddram_we       = (state == FB_WRITE) && !fb_wr_hold;
@@ -180,7 +203,7 @@ reg   [23:0] vga_wr_rem;     // remaining bytes for multi-byte VGA_WRITE
 reg   [1:0] vga_bank;
 
 // = 0xA0000-0xBFFFF (VGA: exact region depends on VGA_MODE)
-wire vga_rgn = (cpu_addr[31:17] == 'h5) && ((cpu_addr[16:15] & vga_mask) == vga_cmp);
+wire vga_rgn = !s3_mmio_rgn && (cpu_addr[31:17] == 'h5) && ((cpu_addr[16:15] & vga_mask) == vga_cmp);
 
 function automatic [28:0] packed_fb_ddram_addr(
     input        is_lfb_f,
@@ -204,9 +227,9 @@ function automatic [63:0] merge64(
 endfunction
 
 // Single shared posted-write launch mux (avoids 6x task inlining + 2nd FIFO read port)
-wire can_launch_wr = (state == IDLE) ||
+wire can_launch_wr = !s3_accel_busy && ((state == IDLE) ||
                      ((state == FB_WRITE) && !fb_wr_hold && !fb_ddram_busy && !fb_shared) ||
-                     ((state == VGA_WRITE) && (vga_be == 3'd0));
+                     ((state == VGA_WRITE) && (vga_be == 3'd0)));
 wire launch_from_vf = can_launch_wr && !vf_empty;
 wire launch_direct  = can_launch_wr && vf_empty && vga_post_req;
 wire launch_valid   = launch_from_vf || launch_direct;
@@ -362,7 +385,13 @@ always @(posedge clk) begin
                             shared_read_left <= cpu_burstcount == 0 ? 8'd1 : cpu_burstcount;
                         end
                     end
-                end else if (cpu_valid && !cpu_write && !vga_rgn && !lfb_rgn &&
+                end else if (cpu_valid && !cpu_write && s3_mmio_rgn) begin
+                    vga_accepted <= 1;
+                    vga_busy     <= 1;
+                    s3_rd_addr_r <= cpu_addr[15:0];
+                    s3_rd_be_r   <= cpu_be;
+                    state        <= S3_MMIO_RD;
+                end else if (cpu_valid && !cpu_write && !vga_rgn && !lfb_rgn && !s3_mmio_rgn &&
                     !ram_address_in_range(cpu_addr, ram_size)) begin
                     vga_busy <= 1;
                     vga_bcnt <= cpu_burstcount == 0 ? 3'd1 : cpu_burstcount[2:0];
@@ -373,14 +402,14 @@ always @(posedge clk) begin
                     vga_busy <= 1;
                     vga_bcnt <= cpu_burstcount[2:0];
                     state <= UNMAPPED_READ;
-                end else if (cpu_valid && lfb_rgn && !cpu_write) begin
+                end else if (cpu_valid && lfb_rgn && !cpu_write && !s3_accel_busy) begin
                     vga_accepted <= 1;
                     vga_busy <= 1;
                     fb_linear <= 1;
                     fb_ddram_addr <= (32'h3F80_0000 | {10'b0, cpu_addr[21:0]}) >> 3;
                     state <= FB_READ;
                     fb_read_high_dword <= cpu_addr[2];
-                end else if (cpu_valid && vga_rgn && !cpu_write) begin
+                end else if (cpu_valid && vga_rgn && !cpu_write && (!vga_fb_en || !s3_accel_busy)) begin
                     vga_accepted <= 1;
                     vga_busy <= 1;
                     fb_linear <= 0;
@@ -490,6 +519,14 @@ always @(posedge clk) begin
             SHARED_DROP: begin
                 state <= IDLE;
                 vga_busy <= 0;
+            end
+            S3_MMIO_RD: begin
+                if (s3_mmio_rvalid) begin
+                    vga_dout       <= s3_mmio_rdata;
+                    vga_dout_ready <= 1;
+                    state          <= IDLE;
+                    vga_busy       <= 0;
+                end
             end
             VGA_READ:
                 if (!vga_read) begin

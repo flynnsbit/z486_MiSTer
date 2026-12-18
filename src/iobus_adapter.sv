@@ -52,6 +52,17 @@ module iobus_adapter #(
     // VGA/SVGA posted write FIFO active indicator (orders VGA I/O 0x3B0-0x3DF after writes)
     input              vga_wr_pending,
 
+    // S3 8514/A 32-bit native I/O accelerator port (0x42E8..0xFEE8)
+    input              s3_accel_en,
+    output reg         s3_io_req,
+    output reg         s3_io_wr,
+    output reg [15:0]  s3_io_addr,
+    output reg  [3:0]  s3_io_be,
+    output reg [31:0]  s3_io_wdata,
+    input              s3_io_wait,
+    input      [31:0]  s3_io_rdata,
+    input              s3_io_rvalid,
+
     // (direct_handled removed - all ports go through byte FSM for simplicity)
     input       [7:0]  direct_readdata,   // unused, kept for port compatibility
     input              direct_handled     // unused, kept for port compatibility
@@ -86,6 +97,7 @@ localparam S_CAP3     = 5'd12;
 localparam S_DONE     = 5'd13;
 localparam S_IDE32    = 5'd14;
 localparam S_IDE32W   = 5'd15;
+localparam S_S3IO     = 5'd16;
 
 reg [4:0] state;
 reg [31:0] byte_addr;    // base byte address
@@ -119,6 +131,7 @@ wire [15:0] base_port = {cpu_addr, 2'b00};
 // (16/32-bit) IDE path too, otherwise INSW/OUTSW on 0x170 would fall into the
 // byte FSM and read 0x170 then 0x171 (data low + error reg) -> garbage.
 wire ide_data_port = ((base_port == 16'h01F0) || (base_port == 16'h0170)) && cpu_be[0];
+wire s3_accel_port = s3_accel_en && (|base_port[15:14]) && (base_port[9:2] == 8'hBA);
 
 // VGA/ET4000 I/O registers (0x3B0-0x3DF) must wait until posted VGA/SVGA writes drain.
 wire vga_io_port = (base_port[15:4] == 12'h03B) ||
@@ -153,6 +166,11 @@ always @(posedge clk) begin
         io_write <= 1'b0;
         ide_read <= 1'b0;
         ide_write <= 1'b0;
+        s3_io_req <= 1'b0;
+        s3_io_wr  <= 1'b0;
+        s3_io_addr <= 16'd0;
+        s3_io_be  <= 4'd0;
+        s3_io_wdata <= 32'd0;
         was_active <= 1'b0;
         opl_wait <= 0;
     end else begin
@@ -186,6 +204,13 @@ always @(posedge clk) begin
                             ide_writedata <= cpu_din;
                         end
                         state <= S_IDE32;
+                    end else if (s3_accel_port) begin
+                        s3_io_req   <= 1'b1;
+                        s3_io_wr    <= cpu_io_wr;
+                        s3_io_addr  <= base_port;
+                        s3_io_be    <= cpu_be;
+                        s3_io_wdata <= cpu_din;
+                        state       <= S_S3IO;
                     end else if (cpu_be[0]) begin
                         state <= S_ISSUE0;
                     end else if (cpu_be[1]) begin
@@ -430,6 +455,23 @@ always @(posedge clk) begin
                 cpu_io_ready <= 1'b1;
                 was_active <= 1'b1;
                 state <= S_IDLE;
+            end
+
+            S_S3IO: begin
+                if (!is_read) begin
+                    if (!s3_io_wait) begin
+                        s3_io_req    <= 1'b0;
+                        cpu_io_ready <= 1'b1;
+                        was_active   <= 1'b1;
+                        state        <= S_IDLE;
+                    end
+                end else if (s3_io_rvalid) begin
+                    s3_io_req    <= 1'b0;
+                    cpu_dout     <= s3_io_rdata;
+                    cpu_io_ready <= 1'b1;
+                    was_active   <= 1'b1;
+                    state        <= S_IDLE;
+                end
             end
         endcase
     end

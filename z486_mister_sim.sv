@@ -471,6 +471,7 @@ split_sdram_backend #(
 );
 `endif
 
+wire sim_s3_hgc_en, sim_s3_32bpp;
 system #(
 	.SYS_FREQ(CLOCK_RATE_HZ),
 	.DCACHE_SET_BITS(7),
@@ -483,6 +484,8 @@ system #(
 	.ENABLE_X87(ENABLE_X87),
 	.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX),
 	.ENABLE_CMS(1'b0),
+	.ENABLE_GUS(1'b0),
+	.ENABLE_S3_ACCEL(1'b1),
 `ifdef Z486_VOODOO
 	.ENABLE_VOODOO(1'b1)
 `else
@@ -665,6 +668,9 @@ system #(
 	.video_card_mode     (sim_video_card),
 	.video_border        (status[55]),
 	.video_fb_native     (1'b0),
+	.video_fb_bpp        (sim_s3_32bpp ? 2'd3 : (fb_flags[1:0] == 2'd3) ? 2'd2 : (fb_flags[1:0] == 2'd2) ? 2'd1 : 2'd0),
+	.video_s3_hgc_en     (sim_s3_hgc_en),
+	.video_s3_32bpp      (sim_s3_32bpp),
 	.gus_enable          (1'b0),
 	.video_scanline_req  (1'b0),
 	.video_scanline_ready(),
