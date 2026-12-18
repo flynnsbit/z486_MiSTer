@@ -251,7 +251,7 @@ wire        ps2_mouse_data_in;
 
 wire        core_ce_pixel;
 wire        core_dot_ce;
-wire        tv15_en = status[127];   // OSD "Analog output" = TV 15kHz
+wire        tv15_en = 1'b0;          // 15kHz TV downscaler disabled in Win3.1 SVGA core
 wire        core_hs_neg;
 wire        core_vs_neg;
 wire  [7:0] core_r;
@@ -1488,46 +1488,15 @@ assign VGA_DISABLE   = 1'b0;
 // played at half the dot rate). The scaler keeps the 31 kHz raster, so HDMI is
 // unchanged. Sync polarity on the port is fixed negative in that mode.
 
-wire  [7:0] alt_pre_r, alt_pre_g, alt_pre_b;
-wire        alt_pre_hs, alt_pre_vs, alt_pre_de;
-vga_tv15 #(.CLK_RATE(CLOCK_RATE_HZ)) vga_tv15
-(
-	.clk                (clk_sys),
-	.reset              (reset_sync_r[2]),
-	.enable             (tv15_en),
-	.hpos               (status[124:122]),
-	.vpos               (status[120:118]),
-	.ilace_en           (status[121]),
-	.doublescan         (vga_doublescan),
-	.ilace_active       (tv_ilace),
-	.ce                 (core_ce_pixel_gated),
-	.r                  (pre_r),
-	.g                  (pre_g),
-	.b                  (pre_b),
-	.hs                 (gamma_hs),
-	.vs                 (gamma_vs),
-	.de                 (gamma_de),
-	.alt_en             (VGA_ALT_EN),
-	.alt_r              (alt_pre_r),
-	.alt_g              (alt_pre_g),
-	.alt_b              (alt_pre_b),
-	.alt_hs             (alt_pre_hs),
-	.alt_vs             (alt_pre_vs),
-	.alt_de             (alt_pre_de)
-);
-dot_resync #(.WIDTH(27)) dot_resync_alt
-(
-	.wclk    (clk_sys),
-	.wce     (core_dot_ce_gated),
-	.wpix    (pix_first),
-	.wdata   ({alt_pre_r, alt_pre_g, alt_pre_b, alt_pre_hs, alt_pre_vs, alt_pre_de}),
-	.rclk    (clk_dot),
-	.hold    (~core_dot_slaved),
-	.rce     (),
-	.rdata   ({VGA_ALT_R, VGA_ALT_G, VGA_ALT_B, VGA_ALT_HS, VGA_ALT_VS, VGA_ALT_DE}),
-	.running (),
-	.resyncs ()
-);
+// 15 kHz TV downscaler omitted in dedicated Win3.1 / eXoWin3x SVGA core (frees ~45 LABs + 6 M10Ks)
+assign tv_ilace   = 1'b0;
+assign VGA_ALT_EN = 1'b0;
+assign VGA_ALT_R  = 8'd0;
+assign VGA_ALT_G  = 8'd0;
+assign VGA_ALT_B  = 8'd0;
+assign VGA_ALT_HS = 1'b0;
+assign VGA_ALT_VS = 1'b0;
+assign VGA_ALT_DE = 1'b0;
 assign HDMI_FREEZE   = 1'b0;
 assign HDMI_BLACKOUT = 1'b0;
 assign HDMI_BOB_DEINT = 1'b0;
