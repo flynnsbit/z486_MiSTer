@@ -413,8 +413,12 @@ reg [23:0] tmp_baddr;
 reg  [2:0] boff;
 reg  [5:0] bidx_swap;
 reg  [7:0] fast_be;
+reg  [7:0] fast_mask;
 reg [63:0] fast_din;
 reg  [3:0] chunk_px;
+reg  [3:0] q_pix, rem_px, clip_px, min_qr, n_bytes;
+reg  [3:0] chunk_m1;
+reg [11:0] clip_dx;
 reg [11:0] nxt_dx, nxt_dy;
 integer    bi;
 
@@ -900,47 +904,44 @@ always @(posedge clk) begin
                         eng_state <= E_NEXT;
                     end else begin
                         final_px = ((foremix[3:0] == 4'h1) ? 32'd0 : (foremix[3:0] == 4'h2) ? 32'hFFFF_FFFF : (foremix[6:5] == 2'd0) ? backcolor : forecolor) & dmask;
-                        fast_be  = 8'd0;
-                        chunk_px = 4'd0;
+                        clip_dx  = clip_x2 - dx_pos;
+                        rem_px   = (|x_rem[11:3])   ? 4'd8 : ({1'b0, x_rem[2:0]}   + 4'd1);
+                        clip_px  = (|clip_dx[11:3]) ? 4'd8 : ({1'b0, clip_dx[2:0]} + 4'd1);
                         case (color_depth)
                             2'd0: begin
                                 fast_din = {8{final_px[7:0]}};
-                                for (bi = 0; bi < 8; bi = bi + 1) begin
-                                    if (bi[2:0] >= boff &&
-                                        ({8'd0, chunk_px} <= x_rem) &&
-                                        ((dx_pos + {8'd0, chunk_px}) <= clip_x2)) begin
-                                        fast_be[bi] = 1'b1;
-                                        chunk_px    = chunk_px + 4'd1;
-                                    end
-                                end
+                                q_pix    = 4'd8 - {1'b0, boff};
                             end
                             2'd1, 2'd2: begin
                                 fast_din = {4{final_px[15:0]}};
-                                for (bi = 0; bi < 4; bi = bi + 1) begin
-                                    if (bi[1:0] >= boff[2:1] &&
-                                        ({8'd0, chunk_px} <= x_rem) &&
-                                        ((dx_pos + {8'd0, chunk_px}) <= clip_x2)) begin
-                                        fast_be[bi*2 +: 2] = 2'b11;
-                                        chunk_px           = chunk_px + 4'd1;
-                                    end
-                                end
+                                q_pix    = 4'd4 - {2'b00, boff[2:1]};
                             end
                             default: begin
                                 fast_din = {2{final_px}};
-                                for (bi = 0; bi < 2; bi = bi + 1) begin
-                                    if (bi[0] >= boff[2] &&
-                                        ({8'd0, chunk_px} <= x_rem) &&
-                                        ((dx_pos + {8'd0, chunk_px}) <= clip_x2)) begin
-                                        fast_be[bi*4 +: 4] = 4'b1111;
-                                        chunk_px           = chunk_px + 4'd1;
-                                    end
-                                end
+                                q_pix    = 4'd2 - {3'b000, boff[2]};
                             end
                         endcase
-                        if (chunk_px > 4'd1) begin
-                            dx_pos <= dx_pos + {8'd0, chunk_px} - 12'd1;
-                            x_rem  <= x_rem  - {8'd0, chunk_px} + 12'd1;
-                        end
+                        min_qr   = (q_pix < rem_px) ? q_pix : rem_px;
+                        chunk_px = (min_qr < clip_px) ? min_qr : clip_px;
+                        chunk_m1 = (chunk_px - 4'd1);
+                        case (color_depth)
+                            2'd0:      n_bytes = chunk_px;
+                            2'd1, 2'd2: n_bytes = {chunk_px[2:0], 1'b0};
+                            default:   n_bytes = {chunk_px[1:0], 2'b00};
+                        endcase
+                        case (n_bytes)
+                            4'd1:    fast_mask = 8'h01;
+                            4'd2:    fast_mask = 8'h03;
+                            4'd3:    fast_mask = 8'h07;
+                            4'd4:    fast_mask = 8'h0F;
+                            4'd5:    fast_mask = 8'h1F;
+                            4'd6:    fast_mask = 8'h3F;
+                            4'd7:    fast_mask = 8'h7F;
+                            default: fast_mask = 8'hFF;
+                        endcase
+                        fast_be = fast_mask << boff;
+                        dx_pos <= dx_pos + {8'd0, chunk_m1};
+                        x_rem  <= x_rem  - {8'd0, chunk_m1};
                         ddr_addr  <= FB_BASE_WORDS | {10'd0, tmp_baddr[21:3]};
                         ddr_din   <= fast_din;
                         ddr_be    <= fast_be;
