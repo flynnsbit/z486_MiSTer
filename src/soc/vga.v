@@ -220,6 +220,10 @@ module vga #(
 	output reg          vga_pal_we,
 	output              vga_dac_565,        // HiColor DAC command register says 5:6:5 (else 5:5:5) for 16bpp
 
+	input       [1:0]   video_card_mode,    // 0=ET4000AX, 1=S3 Trio64, 2=S3 Vision864, 3=Standard VGA
+	output              vga_lfb_en,
+	output      [9:0]   vga_lfb_base,
+
 	output reg [19:0]   vga_start_addr,
 	output reg  [5:0]   vga_wr_seg,
 	output reg  [5:0]   vga_rd_seg,
@@ -342,7 +346,10 @@ wire display_mode_control_io_write = (io_b_write || io_d_write) && ~host_io_igno
 reg herc_window_enabled;   // enables setting the key
 reg herc_2nd_page_enabled; // enables setting the key
 
-wire et4k_window_enabled = herc_window_enabled & herc_2nd_page_enabled;
+wire is_et4k = (video_card_mode == 2'd0);
+wire is_s3   = (video_card_mode == 2'd1) || (video_card_mode == 2'd2);
+wire is_s3_trio64 = (video_card_mode == 2'd1);
+wire et4k_window_enabled = is_et4k & herc_window_enabled & herc_2nd_page_enabled;
 
 // Display Mode Control
 reg dmc_bit_5_key;
@@ -366,8 +373,8 @@ always @(posedge clk_sys) if(display_mode_control_io_write && et4k_window_enable
 
 //------------------------------------------------------------------------------ sequencer io
 
-reg [2:0] seq_io_index;
-always @(posedge clk_sys) if(~rst_n) seq_io_index <= 3'd0; else if(io_c_write && io_address == 4'h4) seq_io_index <= io_writedata[2:0];
+reg [4:0] seq_io_index;
+always @(posedge clk_sys) if(~rst_n) seq_io_index <= 5'd0; else if(io_c_write && io_address == 4'h4) seq_io_index <= is_s3 ? io_writedata[4:0] : {2'd0, io_writedata[2:0]};
 
 wire seq_io_write = io_c_write && io_address == 4'h5;
 
@@ -397,53 +404,67 @@ reg seq_not_impl_shift_load_4;
 
 //------------------------------------------------------------------------------ sequencer data write
 
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd0) seq_async_reset_n <= io_writedata[0];
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd0) seq_sync_reset_n  <= io_writedata[1];
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd0) seq_async_reset_n <= io_writedata[0];
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd0) seq_sync_reset_n  <= io_writedata[1];
 
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd1) seq_8dot_char        <= io_writedata[0];
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd1) seq_dotclock_divided <= io_writedata[3];
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd1) seq_screen_disable   <= io_writedata[5];
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd1) seq_8dot_char        <= io_writedata[0];
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd1) seq_dotclock_divided <= io_writedata[3];
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd1) seq_screen_disable   <= io_writedata[5];
 
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd2) seq_map_write_enable <= io_writedata[3:0];
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd2) seq_map_write_enable <= io_writedata[3:0];
 
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd3) seq_char_map_a <= { io_writedata[4], io_writedata[1:0] };
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd3) seq_char_map_b <= { io_writedata[5], io_writedata[3:2] };
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd3) seq_char_map_a <= { io_writedata[4], io_writedata[1:0] };
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd3) seq_char_map_b <= { io_writedata[5], io_writedata[3:2] };
 
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd4) seq_access_256kb             <= io_writedata[1];
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd4) seq_access_odd_even_disabled <= io_writedata[2];
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd4) seq_access_chain4            <= io_writedata[3];
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd4) seq_access_256kb             <= io_writedata[1];
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd4) seq_access_odd_even_disabled <= io_writedata[2];
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd4) seq_access_chain4            <= io_writedata[3];
 
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd1) seq_not_impl_shift_load_2 <= io_writedata[2];
-always @(posedge clk_sys) if(seq_io_write && seq_io_index == 3'd1) seq_not_impl_shift_load_4 <= io_writedata[4];
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd1) seq_not_impl_shift_load_2 <= io_writedata[2];
+always @(posedge clk_sys) if(seq_io_write && seq_io_index == 5'd1) seq_not_impl_shift_load_4 <= io_writedata[4];
 
 //------------------------------------------------------------------------------ sequencer data write (extended)
 
 reg [7:0] seq_reg6, seq_reg7;
-always @(posedge clk_sys) if(~rst_n) seq_reg6 <= 8'd0; else if(seq_io_write && seq_io_index == 3'd6) seq_reg6 <= io_writedata[7:0];
-always @(posedge clk_sys) if(~rst_n) seq_reg7 <= 8'd0; else if(seq_io_write && seq_io_index == 3'd7) seq_reg7 <= io_writedata[7:0];
+always @(posedge clk_sys) if(~rst_n) seq_reg6 <= 8'd0; else if(is_et4k && seq_io_write && seq_io_index == 5'd6) seq_reg6 <= io_writedata[7:0];
+always @(posedge clk_sys) if(~rst_n) seq_reg7 <= 8'd0; else if(is_et4k && seq_io_write && seq_io_index == 5'd7) seq_reg7 <= io_writedata[7:0];
+
+// S3 Extended Sequencer (SR08 lock + SR09..SR1F stored in compact MLAB)
+reg [7:0] s3_sr_lock;
+wire s3_sr_unlocked = (s3_sr_lock == 8'h06);
+(* ramstyle = "MLAB, no_rw_check" *) reg [7:0] s3_sr_ram [0:31];
+always @(posedge clk_sys) begin
+	if(~rst_n) begin
+		s3_sr_lock <= 8'h00;
+	end else if(is_s3 && seq_io_write) begin
+		if(seq_io_index == 5'h08) s3_sr_lock <= io_writedata;
+		else if(seq_io_index >= 5'h09 && s3_sr_unlocked) s3_sr_ram[seq_io_index] <= io_writedata;
+	end
+end
 
 //------------------------------------------------------------------------------ sequencer data read
 
 reg [7:0] host_io_read_seq;
 always @(*) begin
 	case(seq_io_index)
-			0: host_io_read_seq = { 6'd0, seq_sync_reset_n, seq_async_reset_n };
-			1: host_io_read_seq = { 2'd0, seq_screen_disable, seq_not_impl_shift_load_4, seq_dotclock_divided, seq_not_impl_shift_load_2, 1'b0, seq_8dot_char };
-			2: host_io_read_seq = { 4'd0, seq_map_write_enable };
-			3: host_io_read_seq = { 2'd0, seq_char_map_b[2], seq_char_map_a[2], seq_char_map_b[1:0], seq_char_map_a[1:0] };
-			4: host_io_read_seq = { 4'd0, seq_access_chain4, seq_access_odd_even_disabled, seq_access_256kb, 1'b0 };
-			6: host_io_read_seq = seq_reg6;
-			7: host_io_read_seq = seq_reg7;
-	default: host_io_read_seq = 0;
-	endcase;
+		5'd0: host_io_read_seq = { 6'd0, seq_sync_reset_n, seq_async_reset_n };
+		5'd1: host_io_read_seq = { 2'd0, seq_screen_disable, seq_not_impl_shift_load_4, seq_dotclock_divided, seq_not_impl_shift_load_2, 1'b0, seq_8dot_char };
+		5'd2: host_io_read_seq = { 4'd0, seq_map_write_enable };
+		5'd3: host_io_read_seq = { 2'd0, seq_char_map_b[2], seq_char_map_a[2], seq_char_map_b[1:0], seq_char_map_a[1:0] };
+		5'd4: host_io_read_seq = { 4'd0, seq_access_chain4, seq_access_odd_even_disabled, seq_access_256kb, 1'b0 };
+		5'd6: host_io_read_seq = is_et4k ? seq_reg6 : 8'd0;
+		5'd7: host_io_read_seq = is_et4k ? seq_reg7 : 8'd0;
+		5'd8: host_io_read_seq = is_s3 ? s3_sr_lock : 8'd0;
+		default: host_io_read_seq = (is_s3 && seq_io_index >= 5'd9) ? (s3_sr_unlocked ? s3_sr_ram[seq_io_index] : 8'd0) : 8'd0;
+	endcase
 end
 
 //------------------------------------------------------------------------------ crtc io
 
-reg [5:0] crtc_io_index;
+reg [6:0] crtc_io_index;
 always @(posedge clk_sys) begin
-	if(~rst_n)                                                                    crtc_io_index <= 6'd0;
-	else if((io_b_write || io_d_write) && ~host_io_ignored && io_address == 4'h4) crtc_io_index <= io_writedata[5:0];
+	if(~rst_n)                                                                    crtc_io_index <= 7'd0;
+	else if((io_b_write || io_d_write) && ~host_io_ignored && io_address == 4'h4) crtc_io_index <= is_s3 ? io_writedata[6:0] : {1'b0, io_writedata[5:0]};
 end
 
 wire crtc_io_write = (io_b_write || io_d_write) && ~host_io_ignored && io_address == 4'd5;
@@ -596,23 +617,104 @@ always @(posedge clk_sys) if(crtc_io_write && crtc_io_index == 6'h17) crtc_addre
 
 reg [7:0] crtc_reg31, crtc_reg32, crtc_reg33, crtc_reg34, crtc_reg35, crtc_reg36, crtc_reg37, crtc_reg3f;
 
-always @(posedge clk_sys) if(~rst_n) crtc_reg31 <= 0; else if(crtc_io_write && crtc_io_index == 6'h31) crtc_reg31 <= io_writedata;
-always @(posedge clk_sys) if(~rst_n) crtc_reg32 <= 0; else if(crtc_io_write && crtc_io_index == 6'h32) crtc_reg32 <= io_writedata;
-always @(posedge clk_sys) if(~rst_n) crtc_reg33 <= 0; else if(crtc_io_write && crtc_io_index == 6'h33) crtc_reg33 <= io_writedata;
-always @(posedge clk_sys) if(~rst_n) crtc_reg34 <= 0; else if(crtc_io_write && crtc_io_index == 6'h34) crtc_reg34 <= io_writedata;
-always @(posedge clk_sys) if(~rst_n) crtc_reg35 <= 0; else if(crtc_io_write && crtc_io_index == 6'h35) crtc_reg35 <= ~crtc_protect ? io_writedata : {io_writedata[7], crtc_reg35[6:5], io_writedata[4], crtc_reg35[3:0]};
-always @(posedge clk_sys) if(~rst_n) crtc_reg36 <= 0; else if(crtc_io_write && crtc_io_index == 6'h36) crtc_reg36 <= io_writedata;
-always @(posedge clk_sys) if(~rst_n) crtc_reg37 <= 0; else if(crtc_io_write && crtc_io_index == 6'h37) crtc_reg37 <= io_writedata;
-always @(posedge clk_sys) if(~rst_n) crtc_reg3f <= 0; else if(crtc_io_write && crtc_io_index == 6'h3f) crtc_reg3f <= io_writedata;
+always @(posedge clk_sys) if(~rst_n) crtc_reg31 <= 0; else if(is_et4k && crtc_io_write && crtc_io_index == 7'h31) crtc_reg31 <= io_writedata;
+always @(posedge clk_sys) if(~rst_n) crtc_reg32 <= 0; else if(is_et4k && crtc_io_write && crtc_io_index == 7'h32) crtc_reg32 <= io_writedata;
+always @(posedge clk_sys) if(~rst_n) crtc_reg33 <= 0; else if(is_et4k && crtc_io_write && crtc_io_index == 7'h33) crtc_reg33 <= io_writedata;
+always @(posedge clk_sys) if(~rst_n) crtc_reg34 <= 0; else if(is_et4k && crtc_io_write && crtc_io_index == 7'h34) crtc_reg34 <= io_writedata;
+always @(posedge clk_sys) if(~rst_n) crtc_reg35 <= 0; else if(is_et4k && crtc_io_write && crtc_io_index == 7'h35) crtc_reg35 <= ~crtc_protect ? io_writedata : {io_writedata[7], crtc_reg35[6:5], io_writedata[4], crtc_reg35[3:0]};
+always @(posedge clk_sys) if(~rst_n) crtc_reg36 <= 0; else if(is_et4k && crtc_io_write && crtc_io_index == 7'h36) crtc_reg36 <= io_writedata;
+always @(posedge clk_sys) if(~rst_n) crtc_reg37 <= 0; else if(is_et4k && crtc_io_write && crtc_io_index == 7'h37) crtc_reg37 <= io_writedata;
+always @(posedge clk_sys) if(~rst_n) crtc_reg3f <= 0; else if(is_et4k && crtc_io_write && crtc_io_index == 7'h3f) crtc_reg3f <= io_writedata;
+
+// S3 Trio64 / Vision864 Extended CRTC Registers (CR2D..CR6F)
+reg [7:0] s3_lock1, s3_lock2;
+wire s3_u1 = (s3_lock1 == 8'h48);
+wire s3_u2 = (s3_lock2[7] && s3_lock2[5]); // 0xA0 or 0xA5
+reg [7:0] s3_cr31, s3_cr35, s3_cr36, s3_cr37;
+reg [7:0] s3_cr50, s3_cr51, s3_cr58, s3_cr59, s3_cr5a, s3_cr5d, s3_cr5e, s3_cr67;
+reg [5:0] s3_bank;
+(* ramstyle = "MLAB, no_rw_check" *) reg [7:0] s3_cr_ram [0:63]; // CR30..CR6F general scratch storage
+
+always @(posedge clk_sys) begin
+	if(~rst_n) begin
+		s3_lock1 <= 8'h00;
+		s3_lock2 <= 8'h00;
+		s3_cr31  <= 8'h00;
+		s3_cr35  <= 8'h00;
+		s3_cr36  <= 8'h9A; // 2 MB DRAM (100), VLB bus (10), 1-cycle FPM/EDO
+		s3_cr37  <= 8'hFB;
+		s3_cr50  <= 8'h00;
+		s3_cr51  <= 8'h00;
+		s3_cr58  <= 8'h00;
+		s3_cr59  <= 8'h0F; // default LFB 0x0F800000
+		s3_cr5a  <= 8'h80;
+		s3_cr5d  <= 8'h00;
+		s3_cr5e  <= 8'h00;
+		s3_cr67  <= 8'h00;
+		s3_bank  <= 6'd0;
+	end else if(is_s3 && crtc_io_write) begin
+		if(crtc_io_index == 7'h38) s3_lock1 <= io_writedata;
+		else if(crtc_io_index == 7'h39) s3_lock2 <= io_writedata;
+		else if(crtc_io_index >= 7'h30 && crtc_io_index <= 7'h6F) begin
+			// Allow CR31..CR3F when s3_u1, CR40..CR6F when s3_u2 (CR30 is read-only ID!)
+			if((crtc_io_index >= 7'h31 && crtc_io_index <= 7'h3F && s3_u1) ||
+			   (crtc_io_index >= 7'h40 && crtc_io_index <= 7'h6F && s3_u2)) begin
+				s3_cr_ram[crtc_io_index - 7'h30] <= io_writedata;
+				case(crtc_io_index)
+					7'h31: s3_cr31 <= io_writedata;
+					7'h35: begin s3_cr35 <= io_writedata & 8'hF0; s3_bank[3:0] <= io_writedata[3:0]; end
+					7'h36: s3_cr36 <= io_writedata;
+					7'h37: s3_cr37 <= io_writedata;
+					7'h50: s3_cr50 <= io_writedata;
+					7'h51: begin s3_cr51 <= io_writedata & 8'hC0; s3_bank[5:4] <= io_writedata[3:2]; end
+					7'h58: s3_cr58 <= io_writedata;
+					7'h59: s3_cr59 <= io_writedata;
+					7'h5a: s3_cr5a <= io_writedata;
+					7'h5d: s3_cr5d <= io_writedata;
+					7'h5e: s3_cr5e <= io_writedata;
+					7'h67: s3_cr67 <= io_writedata;
+					7'h6a: s3_bank <= io_writedata[5:0];
+					default: ;
+				endcase
+			end
+		end
+	end
+end
+
+assign vga_lfb_en   = is_s3 && s3_cr58[4];
+assign vga_lfb_base = { s3_cr59, s3_cr5a[7:6] };
+`ifdef VERILATOR
+reg s3_trace_en = 1'b0;
+initial s3_trace_en = $test$plusargs("s3_trace");
+always @(posedge clk_sys) if (s3_trace_en && is_s3) begin
+	if (crtc_io_write && crtc_io_index >= 7'h20)
+		$display("S3 CRTC WR [%02x] <= %02x (u1=%0d u2=%0d)", crtc_io_index, io_writedata, s3_u1, s3_u2);
+	if ((io_b_read_valid || io_d_read_valid) && io_address == 4'h5 && crtc_io_index >= 7'h20)
+		$display("S3 CRTC RD [%02x] => %02x", crtc_io_index, host_io_read_crtc);
+	if (seq_io_write && seq_io_index >= 5'h08)
+		$display("S3 SEQ  WR [%02x] <= %02x (u=%0d)", seq_io_index, io_writedata, s3_sr_unlocked);
+	if (io_c_read_valid && io_address == 4'h5 && seq_io_index >= 5'h08)
+		$display("S3 SEQ  RD [%02x] => %02x", seq_io_index, host_io_read_seq);
+end
+`endif
 
 always @(posedge clk_sys) begin
 	if(~rst_n) begin
 		crtc_address_start[19:16]  <= 0;
 		crtc_address_cursor[19:16] <= 0;
 	end
-	else if(crtc_io_write && crtc_io_index == 6'h33) begin
+	else if(is_et4k && crtc_io_write && crtc_io_index == 7'h33) begin
 		crtc_address_start[19:16]  <= io_writedata[3:0];
 		crtc_address_cursor[19:16] <= io_writedata[7:4];
+	end
+	else if(is_s3 && crtc_io_write && s3_u1 && crtc_io_index == 7'h31) begin
+		crtc_address_start[17:16]  <= io_writedata[5:4];
+	end
+	else if(is_s3 && crtc_io_write && s3_u2 && crtc_io_index == 7'h51) begin
+		crtc_address_start[17:16]  <= io_writedata[1:0];
+	end
+	else if(is_s3 && crtc_io_write && s3_u2 && crtc_io_index == 7'h69) begin
+		crtc_address_start[19:16]  <= io_writedata[3:0];
 	end
 end
 
@@ -624,7 +726,7 @@ always @(posedge clk_sys) begin
 		crtc_vertical_retrace_start[10]  <= 0;
 		crtc_line_compare[10]            <= 0;
 	end
-	else if(crtc_io_write && crtc_io_index == 6'h35) begin
+	else if(is_et4k && crtc_io_write && crtc_io_index == 7'h35) begin
 		if (~crtc_protect) begin
 			crtc_vertical_blanking_start[10] <= io_writedata[0];
 			crtc_vertical_total[10]          <= io_writedata[1];
@@ -632,6 +734,13 @@ always @(posedge clk_sys) begin
 			crtc_vertical_retrace_start[10]  <= io_writedata[3];
 		end
 		crtc_line_compare[10]                <= io_writedata[4];
+	end
+	else if(is_s3 && crtc_io_write && s3_u2 && crtc_io_index == 7'h5e) begin
+		crtc_vertical_total[10]          <= io_writedata[0];
+		crtc_vertical_display_size[10]   <= io_writedata[1];
+		crtc_vertical_blanking_start[10] <= io_writedata[2];
+		crtc_vertical_retrace_start[10]  <= io_writedata[4];
+		crtc_line_compare[10]            <= io_writedata[6];
 	end
 end
 
@@ -642,16 +751,26 @@ always @(posedge clk_sys) begin
 		crtc_horizontal_retrace_start[8]  <= 0;
 		crtc_address_offset[8]            <= 0;
 	end
-	else if(crtc_io_write && crtc_io_index == 6'h3f) begin
+	else if(is_et4k && crtc_io_write && crtc_io_index == 7'h3f) begin
 		crtc_horizontal_total[8]          <= io_writedata[0];
 		crtc_horizontal_blanking_start[8] <= io_writedata[2];
 		crtc_horizontal_retrace_start[8]  <= io_writedata[4];
 		crtc_address_offset[8]            <= io_writedata[7];
 	end
+	else if(is_s3 && crtc_io_write && s3_u2 && crtc_io_index == 7'h5d) begin
+		crtc_horizontal_total[8]          <= io_writedata[0];
+		crtc_horizontal_blanking_start[8] <= io_writedata[2];
+		crtc_horizontal_retrace_start[8]  <= io_writedata[4];
+	end
+	else if(is_s3 && crtc_io_write && s3_u2 && crtc_io_index == 7'h51) begin
+		crtc_address_offset[8]            <= io_writedata[4];
+	end
 end
 
 //------------------------------------------------------------------------------ crtc data read
 
+wire [5:0] s3_cr_rd_idx = crtc_io_index[5:0] - 6'h30;
+wire [7:0] s3_cr_ram_q  = s3_cr_ram[s3_cr_rd_idx];
 reg  [7:0] host_io_read_crtc;
 always @(*) begin
 	case(crtc_io_index)
@@ -681,15 +800,31 @@ always @(*) begin
 		6'h16: host_io_read_crtc = crtc_vertical_blanking_end;
 		6'h17: host_io_read_crtc = { crtc_timing_enable, crtc_address_byte, crtc_address_bit0, 1'b0, crtc_not_impl_address_clk_div_2, crtc_not_impl_scan_line_clk_div_2, crtc_address_bit14, crtc_address_bit13 };
 		6'h18: host_io_read_crtc = crtc_line_compare[7:0];
-		6'h31: host_io_read_crtc = crtc_reg31;
-		6'h32: host_io_read_crtc = crtc_reg32;
-		6'h33: host_io_read_crtc = crtc_reg33;
-		6'h34: host_io_read_crtc = crtc_reg34;
-		6'h35: host_io_read_crtc = crtc_reg35;
-		6'h36: host_io_read_crtc = crtc_reg36;
-		6'h37: host_io_read_crtc = crtc_reg37;
-		6'h3f: host_io_read_crtc = crtc_reg3f;
-		default: host_io_read_crtc = 0;
+		7'h2d: host_io_read_crtc = is_s3 ? 8'h88 : 8'h00;
+		7'h2e: host_io_read_crtc = is_s3 ? (is_s3_trio64 ? 8'h11 : 8'hC0) : 8'h00;
+		7'h2f: host_io_read_crtc = 8'h00;
+		7'h30: host_io_read_crtc = is_s3 ? (is_s3_trio64 ? 8'hE1 : 8'hC0) : 8'h00;
+		7'h31: host_io_read_crtc = is_s3 ? s3_cr31 : (is_et4k ? crtc_reg31 : 8'h00);
+		7'h32: host_io_read_crtc = is_s3 ? s3_cr_ram_q : (is_et4k ? crtc_reg32 : 8'h00);
+		7'h33: host_io_read_crtc = is_s3 ? s3_cr_ram_q : (is_et4k ? crtc_reg33 : 8'h00);
+		7'h34: host_io_read_crtc = is_s3 ? s3_cr_ram_q : (is_et4k ? crtc_reg34 : 8'h00);
+		7'h35: host_io_read_crtc = is_s3 ? {s3_cr35[7:4], s3_bank[3:0]} : (is_et4k ? crtc_reg35 : 8'h00);
+		7'h36: host_io_read_crtc = is_s3 ? s3_cr36 : (is_et4k ? crtc_reg36 : 8'h00);
+		7'h37: host_io_read_crtc = is_s3 ? s3_cr37 : (is_et4k ? crtc_reg37 : 8'h00);
+		7'h38: host_io_read_crtc = is_s3 ? s3_lock1 : 8'h00;
+		7'h39: host_io_read_crtc = is_s3 ? s3_lock2 : 8'h00;
+		7'h3f: host_io_read_crtc = is_s3 ? s3_cr_ram_q : (is_et4k ? crtc_reg3f : 8'h00);
+		7'h50: host_io_read_crtc = is_s3 ? s3_cr50 : 8'h00;
+		7'h51: host_io_read_crtc = is_s3 ? {s3_cr51[7:6], 1'b0, crtc_address_offset[8], s3_bank[5:4], crtc_address_start[17:16]} : 8'h00;
+		7'h58: host_io_read_crtc = is_s3 ? s3_cr58 : 8'h00;
+		7'h59: host_io_read_crtc = is_s3 ? s3_cr59 : 8'h00;
+		7'h5a: host_io_read_crtc = is_s3 ? s3_cr5a : 8'h00;
+		7'h5d: host_io_read_crtc = is_s3 ? s3_cr5d : 8'h00;
+		7'h5e: host_io_read_crtc = is_s3 ? s3_cr5e : 8'h00;
+		7'h67: host_io_read_crtc = is_s3 ? s3_cr67 : 8'h00;
+		7'h69: host_io_read_crtc = is_s3 ? {4'd0, crtc_address_start[19:16]} : 8'h00;
+		7'h6a: host_io_read_crtc = is_s3 ? {2'd0, s3_bank} : 8'h00;
+		default: host_io_read_crtc = (is_s3 && crtc_io_index >= 7'h30 && crtc_io_index <= 7'h6F) ? s3_cr_ram_q : 8'h00;
 	endcase
 end
 
@@ -766,7 +901,7 @@ always @(posedge clk_vga) begin
 	end
 end
 
-wire [4:0] clock_select = {crtc_reg31[7:6],crtc_reg34[1],general_clock_select};
+wire [4:0] clock_select = is_s3 ? {3'd0, general_clock_select} : {crtc_reg31[7:6],crtc_reg34[1],general_clock_select};
 reg [27:0] pixclk_orig;
 // Native 24bpp: the BIOS mode counts one byte per dot (1920 dots per 640-pixel
 // line, 298-character total) on the 36 MHz clock, a 15 kHz line rate. A real card
@@ -1067,7 +1202,7 @@ always @(posedge clk_sys) begin
 		end
 	end
 end
-assign vga_dac_565 = hidac_cmd[7] ? hidac_cmd[6] : (hidac_ext3 == 8'h03);
+assign vga_dac_565 = is_s3 ? (s3_cr67[7:4] == 4'h5) : (hidac_cmd[7] ? hidac_cmd[6] : (hidac_ext3 == 8'h03));
 
 reg       dac_is_read;
 always @(posedge clk_sys) begin
@@ -1128,9 +1263,9 @@ wire [7:0] host_io_read_wire =
 	((io_b_read_valid || io_d_read_valid) && io_address == 4'h8) ? { dmc_bit_7_key, herc_2nd_page_enabled, dmc_bit_5_key, 5'b00000} : // display mode control
 	(io_c_read_valid && io_address == 4'h0)                      ? { 2'b0, attrib_pas, attrib_io_index } : //attrib read index (regardless the flip-flop state)
 	(io_c_read_valid && io_address == 4'h1)                      ? host_io_read_attrib : //attrib read data
-	(io_c_read_valid && io_address == 4'h4)                      ? { 5'd0, seq_io_index } : //seq index
+	(io_c_read_valid && io_address == 4'h4)                      ? { 3'd0, seq_io_index } : //seq index
 	(io_c_read_valid && io_address == 4'h5)                      ? host_io_read_seq : //seq data
-	(io_c_read_valid && io_address == 4'h6)                      ? (hidac_data_rd ? hidac_ext_rd : hidac_unlocked ? hidac_cmd : dac_mask) : //pel mask / hidden command register / extended register
+	(io_c_read_valid && io_address == 4'h6)                      ? (is_et4k ? (hidac_data_rd ? hidac_ext_rd : hidac_unlocked ? hidac_cmd : dac_mask) : dac_mask) : //pel mask / hidden command register / extended register
 	(io_c_read_valid && io_address == 4'h7)                      ? { 6'd0, dac_is_read? 2'b11 : 2'b00 } : //dac state
 	(io_c_read_valid && io_address == 4'h8)                      ? dac_write_index :
 	(io_c_read_valid && io_address == 4'h9)                      ? dac_reg9 :
@@ -1141,11 +1276,11 @@ wire [7:0] host_io_read_wire =
 	// 5.3a: "ET6000, not supported"). Reading back 11h keeps the ET4000AX identity,
 	// which is what the emulated register set actually is, while bank switching
 	// above 1 MB works (VBE modes needing more than 1 MB, multi-page hi-colour).
-	(io_c_read_valid && io_address == 4'hB)                      ? { 3'b000, seg_rd[4], 3'b000, seg_wr[4] } :
-	(io_c_read_valid && io_address == 4'hD)                      ? { seg_rd[3:0], seg_wr[3:0] } :
+	(io_c_read_valid && io_address == 4'hB)                      ? (is_et4k ? { 3'b000, seg_rd[4], 3'b000, seg_wr[4] } : 8'hFF) :
+	(io_c_read_valid && io_address == 4'hD)                      ? (is_et4k ? { seg_rd[3:0], seg_wr[3:0] } : 8'hFF) :
 	(io_c_read_valid && io_address == 4'hE)                      ? { 4'd0, graph_io_index } :
 	(io_c_read_valid && io_address == 4'hF)                      ? host_io_read_graph :
-	((io_b_read_valid || io_d_read_valid) && io_address == 4'h4) ? { 2'b0, crtc_io_index } :
+	((io_b_read_valid || io_d_read_valid) && io_address == 4'h4) ? { 1'b0, crtc_io_index } :
 	((io_b_read_valid || io_d_read_valid) && io_address == 4'h5) ? host_io_read_crtc :
 	(io_b_read_valid || io_d_read_valid)                         ? 8'hFF :
 	                                                               8'h00; // 6'h1A (Feature Control Register)
@@ -2428,9 +2563,16 @@ assign vga_ce = render_ce_reg & (
 
 //------------------------------------------------------------------------------
 
+wire s3_svga_active = is_s3 && attrib_graphic_mode && (s3_cr31[3] || s3_cr58[4]) && ((crtc_horizontal_display_size >= 8'd79) || (crtc_vertical_display_size >= 11'd399) || (s3_cr67[7:4] != 4'h0));
+wire [1:0] s3_bpp_flags =
+	~s3_svga_active                  ? 2'b00 : // standard VGA text/Mode13h/ModeX
+	(s3_cr67[7:4] == 4'h3 || s3_cr67[7:4] == 4'h5) ? 2'b10 : // 15/16bpp
+	(s3_cr67[7:4] == 4'hD)           ? 2'b11 : // 24bpp
+	                                   2'b01 ; // 8bpp SVGA
+
 always @(posedge clk_sys) begin
-	vga_rd_seg     <= seg_rd;
-	vga_wr_seg     <= seg_wr;
+	vga_rd_seg     <= is_s3 ? s3_bank : (is_et4k ? seg_rd : 6'd0);
+	vga_wr_seg     <= is_s3 ? s3_bank : (is_et4k ? seg_wr : 6'd0);
 	vga_start_addr <= crtc_address_start;
 	// The HPS framebuffer contains active pixels only. Including overscan here
 	// makes its visible width exceed the scanline stride and wraps into the next row.
@@ -2440,6 +2582,8 @@ always @(posedge clk_sys) begin
 	vga_flags      <= { vertical_doublescan,                        // vga_flags[3]   = vertical doublescan
 	                    attrib_pelclock_div2,                       // vga_flags[2]   = 256-color
 	                                                                // vga_flags[1:0] = color bit depth
+	                    is_s3 ? s3_bpp_flags :
+	                    ~is_et4k ?                         2'b00 :  // Standard VGA
 	                    ~attrib_reg16[7] ?                 2'b00 :  // NOT Bypass internal palette (disables fb_en)
 	                    (attrib_reg16[5:4] == 2) ?         2'b10 :  // 16bpp
 	                    (crtc_reg37[7] && crtc_reg37[5]) ? 2'b11 :  // 24bpp

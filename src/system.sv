@@ -161,6 +161,7 @@ module system (
 	output wire [7:0]  video_g,
 	output wire [7:0]  video_b,
 	input              video_f60,     // force VGA timing to 60 Hz; 0 preserves native refresh
+	input        [1:0] video_card_mode,
 	input              video_border,	// show VGA overscan border (OSD)
 	input              video_tvmode,	// TV output on
 	input              video_vstretch,	// TV output: pad short frames to 524 rows (60 Hz)
@@ -474,6 +475,7 @@ reg         debug_port_cs;
 reg         speedctl_cs;
 reg         fpu_cs;             // port F0h: clear the x87 error latch (IGNNE#)
 reg         dotstat_cs;         // port 2D8h: dot-clock PLL status (read only, test tools)
+reg         s3_accel_cs;        // S3 42E8/46E8/4AE8/82E8..FEE8 idle status
 reg         dotstat2_cs;        // port 2D9h: output-stage re-centring count
 reg         dotdbg_cs;          // ports 2DAh-2DDh: DPRIO read-back bytes
 reg   [1:0] dotdbg_idx;
@@ -551,6 +553,9 @@ wire        video_chain4;
 wire  [3:0] video_map_mask;
 wire  [1:0] video_read_plane;
 wire  [1:0] video_write_mode;
+wire        vga_lfb_en;
+wire  [9:0] vga_lfb_base;
+wire        is_s3_card = (video_card_mode == 2'd1) || (video_card_mode == 2'd2);
 // SVGA framebuffer descriptor wires (video_*) are now module outputs.
 
 // ============================================================================
@@ -806,6 +811,8 @@ main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX)) main_memory (
 	.vga_wr_seg        (video_wr_seg),
 	.vga_rd_seg        (video_rd_seg),
 	.vga_fb_en         (vga_fb_en),
+	.vga_lfb_en        (vga_lfb_en),
+	.vga_lfb_base      (vga_lfb_base),
 	.vga_chain4        (video_chain4),
 	.vga_map_mask      (video_map_mask),
 	.vga_read_plane    (video_read_plane),
@@ -929,6 +936,7 @@ wire [7:0] iobus_readdata8 =
 	( mpu_cs                                 ) ? mpu_readdata      :
 	( joy_cs                                 ) ? joystick_readdata :
 	( vga_b_cs|vga_c_cs|vga_d_cs             ) ? vga_io_readdata   :
+	( s3_accel_cs                            ) ? 8'h00             :
 	( dotstat_cs                             ) ? dot_status        :
 	( dotstat2_cs                            ) ? dot_status2       :
 	( dotdbg_cs                              ) ? dot_dbg[dotdbg_idx*8 +: 8] :
@@ -1024,6 +1032,7 @@ always @(posedge clk_sys) begin
 		vga_b_cs      <= ({iobus_address_next[15:4], 4'd0} == 16'h03B0);
 		vga_c_cs      <= ({iobus_address_next[15:4], 4'd0} == 16'h03C0);
 		vga_d_cs      <= ({iobus_address_next[15:4], 4'd0} == 16'h03D0);
+		s3_accel_cs   <= is_s3_card && (|iobus_address_next[15:14]) && (iobus_address_next[9:1] == 9'h174);
 		debug_port_cs <= ({iobus_address_next[15:0]      } == 16'h0402);
 		speedctl_cs   <= (iobus_address_next[15:3] == (16'h8888 >> 3));
 		fpu_cs        <= (iobus_address_next == 16'h00F0);
@@ -1198,6 +1207,20 @@ assign dbg_sd_avm_write     = sd_avm_write;
 assign dbg_sd_avm_wait      = boot_done ? 1'b0 : (sd_avm_write && !mm_ready);
 assign dbg_sd_avm_accept    = sd_avm_write && !dbg_sd_avm_wait;
 assign ioctl_wait           = 1'b0;
+// OSD FC5 VGA BIOS loader: Main_MiSTer writes the selected .ROM/.BIN/.VBI directly into
+// HPS DDR3 at 0x30100000 (via CONF_STR load_addr) while asserting ioctl_download with index 5.
+// Latch outside reset so R0 (which re-runs x86_init() on 0x300C0000) keeps the custom VGA BIOS.
+reg         vbios_custom_loaded = 1'b0;
+reg   [6:0] vbios_custom_limit  = 7'h40; // in 512B blocks (default 32 KB, max 48 KB = 7'h60)
+always @(posedge clk_sys) begin
+	if (ioctl_download && (ioctl_index[5:0] == 6'd5))
+		vbios_custom_loaded <= 1'b1;
+end
+wire        boot_in_custom_rom = vbios_custom_loaded && ((boot_addr == 32'd0) || (boot_addr[17:9] < {2'd0, vbios_custom_limit}));
+wire        boot_in_custom_pad = vbios_custom_loaded && !boot_in_custom_rom && (boot_addr[17:13] < 5'd7); // clean UMA up to 0xCDFFF
+wire [28:0] boot_ddram_addr    = boot_in_custom_rom
+                                 ? {4'h3, 8'h01, 4'h0, boot_addr[15:3]}
+                                 : {4'h3, boot_ddr_byte_addr[27:3]};
 
 // ddram is time-shared: boot loader reads the RAM image (pre-boot); post-boot the
 // SVGA framebuffer port of main_memory (CPU reads/writes, single words) and the
@@ -1256,7 +1279,7 @@ svga_linebuf svga_linebuf
 // Three masters: the line fetcher wins while it owns the port (it only takes it when nothing is in
 // flight), then the GUS sample memory for the length of one beat, then main_memory.
 assign ddram_burstcnt       = boot_done ? (lf_owner ? lf_ddram_burstcnt : gus_active ? 8'd1           : fb_ddram_burstcnt) : 8'd1;
-assign ddram_addr           = boot_done ? (lf_owner ? lf_ddram_addr     : gus_active ? gus_ddram_addr : fb_ddram_addr)     : {4'h3, boot_ddr_byte_addr[27:3]};
+assign ddram_addr           = boot_done ? (lf_owner ? lf_ddram_addr     : gus_active ? gus_ddram_addr : fb_ddram_addr)     : boot_ddram_addr;
 assign ddram_rd             = boot_done ? (lf_owner ? lf_ddram_rd       : gus_active ? gus_ddram_rd   : fb_ddram_rd)       : ddram_rd_r;
 assign ddram_din            = boot_done ? (gus_active ? gus_ddram_din : fb_ddram_din) : 64'd0;
 assign ddram_be             = boot_done ? (gus_active ? gus_ddram_be  : fb_ddram_be)  : 8'hFF;
@@ -1633,6 +1656,9 @@ vga #(
 	.vga_pal_d         (video_pal_d),
 	.vga_pal_we        (video_pal_we),
 	.vga_dac_565       (video_dac_565),
+	.video_card_mode   (video_card_mode),
+	.vga_lfb_en        (vga_lfb_en),
+	.vga_lfb_base      (vga_lfb_base),
 	.vga_start_addr    (video_start_addr),
 	.vga_wr_seg        (video_wr_seg),
 	.vga_rd_seg        (video_rd_seg),
@@ -1820,7 +1846,7 @@ always @(posedge clk_sys) begin
 
             BOOT_DDR_WAIT: begin
                 if (ddram_dout_ready) begin
-                    boot_read_data <= ddram_dout;
+                    boot_read_data <= boot_in_custom_pad ? 64'hFFFF_FFFF_FFFF_FFFF : ddram_dout;
                     boot_dest_addr <= 32'h000C0000 + boot_addr;
                     boot_write_phase <= 2'd0;
                     debug_boot_stage <= 3;
@@ -1829,6 +1855,10 @@ always @(posedge clk_sys) begin
                         vga_bios_first_word <= ddram_dout[15:0];
                         vga_bios_sig_checked <= 1'b1;
                         vga_bios_sig_bad <= ddram_dout[15:0] != 16'hAA55;
+                        if (vbios_custom_loaded) begin
+                            vbios_custom_limit <= (ddram_dout[23:16] > 8'h60)  ? 7'h60 :
+                                                  (ddram_dout[23:16] == 8'h00) ? 7'h40 : ddram_dout[22:16];
+                        end
                     end
 
                     boot_state <= BOOT_WRITE_COPY;

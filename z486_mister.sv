@@ -178,6 +178,9 @@ localparam CONF_STR = {
 	"P2O[97],x87 FPU,On,Off (at reset);",
 	"P2O[95],CPU Pipeline,Fast,Compatible;",
 	"P2-;",
+	"P2O[116:115],Video Card,ET4000AX,S3 Trio64,S3 Vision864,Standard VGA;",
+	"P2FC5,ROMBINVBI,VGA BIOS (boot1),30100000;",
+	"P2-;",
   "P2OCE,Joystick Type,2 Buttons,4 Buttons,Gravis Pro,None,CH Flightst., Thrustmaster;",
 	"P2oFG,Joystick Mode,2 Joysticks,2 Sticks,2 Wheels,4-axes Wheel;",
 	"P2oQR,Joystick Axes,Timed,Count 8+141,Count 0+256,Count 6+256;",
@@ -217,7 +220,8 @@ wire        clk_sdram;
 wire        pll_locked;
 wire        reset_async = RESET | ~pll_locked;
 wire        core_soft_reset_req;
-wire        reset_req = buttons[1] | status[0];
+wire        vbios_dl_hold = ioctl_download && (ioctl_index[5:0] == 6'd5);
+wire        reset_req = buttons[1] | status[0] | vbios_dl_hold;
 reg  [2:0]  reset_sync_r = 3'b111;
 
 wire [127:0] status;
@@ -1089,6 +1093,7 @@ system #(
 	.video_g             (core_g),
 	.video_b             (core_b),
 	.video_f60           (video_f60),
+	.video_card_mode     (status[116:115]),
 	.video_border        (status[55]),   // OSD "Border" (oN), aligned with ao486 (avoids 0MHz oJM preset bit 54); both outputs share one raster
 	.video_tvmode        (tv15_en),
 	.video_vstretch      (tv15_en & ~status[126]), // OSD "TV frame rate" (O[126]): 60 Hz pads 70 Hz frames to 524 rows in TV mode

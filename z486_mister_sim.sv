@@ -164,6 +164,8 @@ reg  [7:0]  software_reset_count;
 // +z486_x87_off acts as the OSD switch: no x87, and CMOS reports no FPU.
 reg         sim_x87_off = 1'b0;
 initial sim_x87_off = $test$plusargs("z486_x87_off");
+reg   [1:0] sim_video_card = 2'd0;
+initial begin integer vc; if ($value$plusargs("video_card=%d", vc)) sim_video_card = vc[1:0]; end
 wire        core_reset = reset | (software_reset_count != 8'd0);
 assign soft_reset_req = software_reset;
 
@@ -660,6 +662,7 @@ system #(
 	.video_g             (video_g_w),
 	.video_b             (video_b_w),
 	.video_f60           (~status[4]),
+	.video_card_mode     (sim_video_card),
 	.video_border        (status[55]),
 	.video_fb_native     (1'b0),
 	.gus_enable          (1'b0),

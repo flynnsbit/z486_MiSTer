@@ -48,6 +48,8 @@ module main_memory #(
     input      [5:0]  vga_wr_seg,
     input      [5:0]  vga_rd_seg,
     input             vga_fb_en,
+    input             vga_lfb_en,
+    input      [9:0]  vga_lfb_base,
     input             vga_chain4,
     input      [3:0]  vga_map_mask,
     input      [1:0]  vga_read_plane,
@@ -85,7 +87,7 @@ wire shared_unlock = cpu_write && (cpu_addr[12:0] == 13'd0) &&
 // itself (as ao486, whose CPU address 248 MB is DDR3 0x3F800000). UniVBE
 // finds it there and reports the ET4000/W32 linear aperture at 248 MB; without
 // it the aperture it picks (240 MB) dropped every write. Above any RAM size.
-wire lfb_rgn = (cpu_addr[31:22] == 10'h03E);
+wire lfb_rgn = vga_lfb_en ? (cpu_addr[31:22] == vga_lfb_base) : (cpu_addr[31:22] == 10'h03E);
 
 // Keep the configured guest RAM size as a real decode boundary. CMOS reports
 // the same limit, but the physical SDRAM module may be larger.
