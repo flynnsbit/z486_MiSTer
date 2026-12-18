@@ -29,7 +29,7 @@ module s3_accel #(
     input  wire        start_ok,
     output wire        ddr_active,
     output reg  [28:0] ddr_addr,
-    output reg  [63:0] ddr_din,
+    output wire [63:0] ddr_din,
     output reg   [7:0] ddr_be,
     output reg         ddr_we,
     output reg         ddr_rd,
@@ -87,9 +87,7 @@ end
 // 8514/A & S3 Accelerator Register File
 // ----------------------------------------------------------------------------
 reg [11:0] curx, cury;
-reg [11:0] curx2, cury2;
 reg [13:0] destx, desty;
-reg [13:0] destx2, desty2;
 reg [13:0] err_term;
 reg [11:0] map_cnt;      // MAJ_AXIS_PCNT
 reg [11:0] mip_cnt;      // MIN_AXIS_PCNT
@@ -136,6 +134,7 @@ localparam [3:0]
 reg [3:0] eng_state;
 wire eng_busy = (eng_state != E_IDLE);
 assign busy = !fifo_empty || fifo_rd_valid || eng_busy;
+assign ddr_din = (color_depth == 2'd0) ? {8{wr_px[7:0]}} : (color_depth == 2'd3) ? {2{wr_px}} : {4{wr_px[15:0]}};
 
 wire is_stat_rd = (cpu_addr[15:1] == 15'h4D74) || (cpu_addr[15:1] == 15'h408C) ||
                   (cpu_addr[15:1] == 15'h2174) || (cpu_addr[15:1] == 15'h40F6);
@@ -149,17 +148,6 @@ assign fifo_pop = enable && (eng_state == E_IDLE) && !fifo_rd_valid && !fifo_emp
 // ----------------------------------------------------------------------------
 wire  [7:0] gp_fifo_stat = (fifo_cnt >= 10'd480) ? 8'hFF : 8'h00;
 wire [15:0] gp_stat_val  = {5'd0, ~busy, busy, 1'b0, gp_fifo_stat};
-
-function automatic [31:0] get_dual_rd(input [31:0] r, input [1:0] depth, input [11:0] c1);
-    begin
-        case (depth)
-            2'd0:    get_dual_rd = {24'd0, r[7:0]};
-            2'd1,
-            2'd2:    get_dual_rd = {16'd0, r[15:0]};
-            default: get_dual_rd = c1[9] ? r : (c1[4] ? {16'd0, r[31:16]} : {16'd0, r[15:0]});
-        endcase
-    end
-endfunction
 
 reg [15:0] mf_rd_val;
 always @(*) begin
@@ -197,13 +185,6 @@ always @(posedge clk) begin
             16'h8EE8: cpu_rdata <= {18'd0, destx};
             16'h92E8: cpu_rdata <= {18'd0, err_term};
             16'h96E8: cpu_rdata <= {20'd0, map_cnt};
-            16'hA2E8: cpu_rdata <= get_dual_rd(backcolor,     color_depth, control1);
-            16'hA6E8: cpu_rdata <= get_dual_rd(forecolor,     color_depth, control1);
-            16'hAAE8: cpu_rdata <= get_dual_rd(writemask,     color_depth, control1);
-            16'hAEE8: cpu_rdata <= get_dual_rd(readmask,      color_depth, control1);
-            16'hB2E8: cpu_rdata <= get_dual_rd(color_compare, color_depth, control1);
-            16'hB6E8: cpu_rdata <= {16'd0, backmix};
-            16'hBAE8: cpu_rdata <= {16'd0, foremix};
             16'hBEE8: cpu_rdata <= {16'd0, mf_rd_val};
             default:  cpu_rdata <= 32'd0;
         endcase
@@ -255,24 +236,39 @@ function automatic [31:0] extract_pixel(input [63:0] qw, input [2:0] boff, input
 endfunction
 
 function automatic [31:0] apply_mix(input [3:0] op, input [31:0] src, input [31:0] dst);
+    reg [3:0] lut;
+    integer k;
     begin
         case (op)
-            4'h0: apply_mix = ~dst;
-            4'h1: apply_mix = 32'd0;
-            4'h2: apply_mix = 32'hFFFF_FFFF;
-            4'h3: apply_mix = dst;
-            4'h4: apply_mix = ~src;
-            4'h5: apply_mix = src ^ dst;
-            4'h6: apply_mix = ~(src ^ dst);
-            4'h7: apply_mix = src;
-            4'h8: apply_mix = ~(src & dst);
-            4'h9: apply_mix = (~src) | dst;
-            4'hA: apply_mix = src | (~dst);
-            4'hB: apply_mix = src | dst;
-            4'hC: apply_mix = src & dst;
-            4'hD: apply_mix = src & (~dst);
-            4'hE: apply_mix = (~src) & dst;
-            4'hF: apply_mix = ~(src | dst);
+            4'h0: lut = 4'b0101;
+            4'h1: lut = 4'b0000;
+            4'h2: lut = 4'b1111;
+            4'h3: lut = 4'b1010;
+            4'h4: lut = 4'b0011;
+            4'h5: lut = 4'b0110;
+            4'h6: lut = 4'b1001;
+            4'h7: lut = 4'b1100;
+            4'h8: lut = 4'b0111;
+            4'h9: lut = 4'b1011;
+            4'hA: lut = 4'b1101;
+            4'hB: lut = 4'b1110;
+            4'hC: lut = 4'b1000;
+            4'hD: lut = 4'b0100;
+            4'hE: lut = 4'b0010;
+            4'hF: lut = 4'b0001;
+        endcase
+        for (k = 0; k < 32; k = k + 1)
+            apply_mix[k] = lut[{src[k], dst[k]}];
+    end
+endfunction
+
+function automatic [31:0] apply_mix_nodst(input [3:0] op, input [31:0] src);
+    begin
+        case (op)
+            4'h1:    apply_mix_nodst = 32'd0;
+            4'h2:    apply_mix_nodst = 32'hFFFF_FFFF;
+            4'h4:    apply_mix_nodst = ~src;
+            default: apply_mix_nodst = src;
         endcase
     end
 endfunction
@@ -414,7 +410,7 @@ reg  [2:0] boff;
 reg  [5:0] bidx_swap;
 reg  [7:0] fast_be;
 reg  [7:0] fast_mask;
-reg [63:0] fast_din;
+reg [31:0] wr_px;
 reg  [3:0] chunk_px;
 reg  [3:0] q_pix, rem_px, clip_px, min_qr, n_bytes;
 reg  [3:0] chunk_m1;
@@ -434,19 +430,15 @@ always @(posedge clk) begin
         ddr_we         <= 1'b0;
         ddr_rd         <= 1'b0;
         ddr_addr       <= 29'd0;
-        ddr_din        <= 64'd0;
+        wr_px          <= 32'd0;
         ddr_be         <= 8'd0;
         rc_valid       <= 1'b0;
         rc_tag         <= 19'd0;
         rc_data        <= 64'd0;
         curx           <= 12'd0;
         cury           <= 12'd0;
-        curx2          <= 12'd0;
-        cury2          <= 12'd0;
         destx          <= 14'd0;
         desty          <= 14'd0;
-        destx2         <= 14'd0;
-        desty2         <= 14'd0;
         err_term       <= 14'd0;
         map_cnt        <= 12'd0;
         mip_cnt        <= 12'd0;
@@ -476,11 +468,7 @@ always @(posedge clk) begin
         if (rd_fired && !cpu_wr) begin
             if ({cpu_addr[15:2], 2'b00} == 16'hBEE8)
                 read_sel <= read_sel + 4'd1;
-            else if (color_depth == 2'd3 && !control1[9] &&
-                     ({cpu_addr[15:2], 2'b00} == 16'hA2E8 || {cpu_addr[15:2], 2'b00} == 16'hA6E8 ||
-                      {cpu_addr[15:2], 2'b00} == 16'hAAE8 || {cpu_addr[15:2], 2'b00} == 16'hAEE8 ||
-                      {cpu_addr[15:2], 2'b00} == 16'hB2E8))
-                control1[4] <= ~control1[4];
+
         end
 
         case (eng_state)
@@ -532,17 +520,9 @@ always @(posedge clk) begin
                             if (f_be[1:0] != 2'b00) cury <= f_wdata[11:0];
                             if (f_be[3:2] != 2'b00) curx <= f_wdata[27:16];
                         end
-                        16'h8104: begin
-                            if (f_be[1:0] != 2'b00) cury2 <= f_wdata[11:0];
-                            if (f_be[3:2] != 2'b00) curx2 <= f_wdata[27:16];
-                        end
                         16'h8108: begin
                             if (f_be[1:0] != 2'b00) desty <= f_wdata[13:0];
                             if (f_be[3:2] != 2'b00) destx <= f_wdata[29:16];
-                        end
-                        16'h810C: begin
-                            if (f_be[1:0] != 2'b00) desty2 <= f_wdata[13:0];
-                            if (f_be[3:2] != 2'b00) destx2 <= f_wdata[29:16];
                         end
                         16'h8110: begin
                             if (f_be[1:0] != 2'b00) err_term <= f_wdata[13:0];
@@ -585,22 +565,18 @@ always @(posedge clk) begin
                         16'h82E8: begin
                             if (f_be[0]) cury[7:0]  <= f_wdata[7:0];
                             if (f_be[1]) cury[11:8] <= f_wdata[11:8];
-                            if (f_be[3:2] != 2'b00) cury2 <= f_wdata[27:16];
                         end
                         16'h86E8: begin
                             if (f_be[0]) curx[7:0]  <= f_wdata[7:0];
                             if (f_be[1]) curx[11:8] <= f_wdata[11:8];
-                            if (f_be[3:2] != 2'b00) curx2 <= f_wdata[27:16];
                         end
                         16'h8AE8: begin
                             if (f_be[0]) desty[7:0]  <= f_wdata[7:0];
                             if (f_be[1]) desty[13:8] <= f_wdata[13:8];
-                            if (f_be[3:2] != 2'b00) desty2 <= f_wdata[29:16];
                         end
                         16'h8EE8: begin
                             if (f_be[0]) destx[7:0]  <= f_wdata[7:0];
                             if (f_be[1]) destx[13:8] <= f_wdata[13:8];
-                            if (f_be[3:2] != 2'b00) destx2 <= f_wdata[29:16];
                         end
                         16'h92E8: begin
                             if (f_be[0]) err_term[7:0]  <= f_wdata[7:0];
@@ -805,14 +781,9 @@ always @(posedge clk) begin
                         end
 
                         3'd3: begin // Polygon Fill endpoint tracking
-                            if (cury < desty[11:0] && cury2 < desty2[11:0]) begin
-                                curx  <= destx[11:0];
-                                cury  <= desty[11:0];
-                                curx2 <= destx2[11:0];
-                                cury2 <= desty2[11:0];
-                            end else begin
-                                if (cury  == desty[11:0])  curx  <= destx[11:0];
-                                if (cury2 == desty2[11:0]) curx2 <= destx2[11:0];
+                            if (cury <= desty[11:0]) begin
+                                curx <= destx[11:0];
+                                cury <= desty[11:0];
                             end
                         end
 
@@ -909,15 +880,12 @@ always @(posedge clk) begin
                         clip_px  = (|clip_dx[11:3]) ? 4'd8 : ({1'b0, clip_dx[2:0]} + 4'd1);
                         case (color_depth)
                             2'd0: begin
-                                fast_din = {8{final_px[7:0]}};
                                 q_pix    = 4'd8 - {1'b0, boff};
                             end
                             2'd1, 2'd2: begin
-                                fast_din = {4{final_px[15:0]}};
                                 q_pix    = 4'd4 - {2'b00, boff[2:1]};
                             end
                             default: begin
-                                fast_din = {2{final_px}};
                                 q_pix    = 4'd2 - {3'b000, boff[2]};
                             end
                         endcase
@@ -943,7 +911,7 @@ always @(posedge clk) begin
                         dx_pos <= dx_pos + {8'd0, chunk_m1};
                         x_rem  <= x_rem  - {8'd0, chunk_m1};
                         ddr_addr  <= FB_BASE_WORDS | {10'd0, tmp_baddr[21:3]};
-                        ddr_din   <= fast_din;
+                        wr_px     <= final_px;
                         ddr_be    <= fast_be;
                         eng_state <= E_WR_DST;
                     end
@@ -952,12 +920,10 @@ always @(posedge clk) begin
                 end else begin
                     cur_dst_baddr <= tmp_baddr;
                     if (op_kind == OP_BLIT || op_kind == OP_PAT) begin
-                        if (op_kind == OP_PAT)
-                            cur_src_baddr <= calc_byte_addr(sx_start + {9'd0, dx_pos[2:0]},
-                                                            sy       + {9'd0, dy_pos[2:0]},
-                                                            screen_width_sel, color_depth);
-                        else
-                            cur_src_baddr <= calc_byte_addr(sx, sy, screen_width_sel, color_depth);
+                        cur_src_baddr <= calc_byte_addr(
+                            (op_kind == OP_PAT) ? (sx_start + {9'd0, dx_pos[2:0]}) : sx,
+                            (op_kind == OP_PAT) ? (sy       + {9'd0, dy_pos[2:0]}) : sy,
+                            screen_width_sel, color_depth);
                         eng_state <= E_RD_SRC;
                     end else begin
                         next_mix = (op_kind == OP_PT && pt_is_mono) ? (pt_cur_bit ? foremix : backmix) : foremix;
@@ -979,14 +945,10 @@ always @(posedge clk) begin
                         end else if (rop_needs_dst) begin
                             eng_state <= E_RD_DST;
                         end else begin
-                            final_px = apply_mix(next_mix[3:0], next_src & dmask, 32'd0) & dmask;
+                            final_px = apply_mix_nodst(next_mix[3:0], next_src & dmask) & dmask;
                             ddr_addr <= FB_BASE_WORDS | {10'd0, tmp_baddr[21:3]};
-                            case (color_depth)
-                                2'd0:    begin ddr_din <= {8{final_px[7:0]}};  ddr_be <= 8'b0000_0001 << boff; end
-                                2'd1,
-                                2'd2:    begin ddr_din <= {4{final_px[15:0]}}; ddr_be <= 8'b0000_0011 << {boff[2:1], 1'b0}; end
-                                default: begin ddr_din <= {2{final_px}};       ddr_be <= 8'b0000_1111 << {boff[2], 2'b00}; end
-                            endcase
+                            wr_px    <= final_px;
+                            ddr_be   <= ((color_depth == 2'd0) ? 8'h01 : (color_depth == 2'd3) ? 8'h0F : 8'h03) << boff;
                             eng_state <= E_WR_DST;
                         end
                     end
@@ -1024,14 +986,10 @@ always @(posedge clk) begin
                     end else if (rop_needs_dst) begin
                         eng_state <= E_RD_DST;
                     end else begin
-                        final_px = apply_mix(next_mix[3:0], next_src & dmask, 32'd0) & dmask;
+                        final_px = apply_mix_nodst(next_mix[3:0], next_src & dmask) & dmask;
                         ddr_addr <= FB_BASE_WORDS | {10'd0, cur_dst_baddr[21:3]};
-                        case (color_depth)
-                            2'd0:    begin ddr_din <= {8{final_px[7:0]}};  ddr_be <= 8'b0000_0001 << cur_dst_baddr[2:0]; end
-                            2'd1,
-                            2'd2:    begin ddr_din <= {4{final_px[15:0]}}; ddr_be <= 8'b0000_0011 << {cur_dst_baddr[2:1], 1'b0}; end
-                            default: begin ddr_din <= {2{final_px}};       ddr_be <= 8'b0000_1111 << {cur_dst_baddr[2], 2'b00}; end
-                        endcase
+                        wr_px    <= final_px;
+                        ddr_be   <= ((color_depth == 2'd0) ? 8'h01 : (color_depth == 2'd3) ? 8'h0F : 8'h03) << cur_dst_baddr[2:0];
                         eng_state <= E_WR_DST;
                     end
                 end else if (!ddr_own) begin
@@ -1063,12 +1021,8 @@ always @(posedge clk) begin
                     mpx = apply_mix(cur_mix[3:0], cur_srcval, dpx);
                     final_px = ((mpx & writemask) | (dpx & ~writemask)) & dmask;
                     ddr_addr <= FB_BASE_WORDS | {10'd0, cur_dst_baddr[21:3]};
-                    case (color_depth)
-                        2'd0:    begin ddr_din <= {8{final_px[7:0]}};  ddr_be <= 8'b0000_0001 << cur_dst_baddr[2:0]; end
-                        2'd1,
-                        2'd2:    begin ddr_din <= {4{final_px[15:0]}}; ddr_be <= 8'b0000_0011 << {cur_dst_baddr[2:1], 1'b0}; end
-                        default: begin ddr_din <= {2{final_px}};       ddr_be <= 8'b0000_1111 << {cur_dst_baddr[2], 2'b00}; end
-                    endcase
+                    wr_px    <= final_px;
+                    ddr_be   <= ((color_depth == 2'd0) ? 8'h01 : (color_depth == 2'd3) ? 8'h0F : 8'h03) << cur_dst_baddr[2:0];
                     eng_state <= E_WR_DST;
                 end else if (!ddr_own) begin
                     if (start_ok) begin
