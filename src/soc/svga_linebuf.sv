@@ -70,7 +70,7 @@ module svga_linebuf
 	input             rep2,            // TV zoom: raster line n+2 repeats n+1 (sampled at the end of line n)
 	input             dotdiv,          // sequencer dot clock divided by two: a dot lasts two ce_pix
 	input      [19:0] start_addr,      // CRTC start address (4-byte units)
-	input       [8:0] stride_words,    // CRTC offset register = line stride in 64-bit words
+	input       [9:0] stride_words,    // CRTC offset register = line stride in 64-bit words
 	input       [8:0] width_words,     // displayed width in 64-bit words (8 bytes each)
 
 	// S3 64x64 2bpp Hardware Cursor (CR45..CR4F)

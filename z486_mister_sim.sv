@@ -54,7 +54,7 @@ module z486_mister_sim (
 	output [19:0] fb_start_addr,
 	output  [8:0] fb_width,
 	output [10:0] fb_height,
-	output  [8:0] fb_stride,
+	output  [9:0] fb_stride,
 	output  [3:0] fb_flags,
 	output        fb_off,
 	output  [7:0] fb_pal_addr,

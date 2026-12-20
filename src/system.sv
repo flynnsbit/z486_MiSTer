@@ -185,7 +185,7 @@ module system (
 	output wire [19:0] video_start_addr,
 	output wire  [8:0] video_width,
 	output wire [10:0] video_height,
-	output wire  [8:0] video_stride,
+	output wire  [9:0] video_stride,
 	output wire        video_dotdiv,	// sequencer dot clock halved (320-wide modes): 16bpp row pitch doubles
 	output wire        video_doublescan,	// every row scanned twice (200/240-row modes)
 	output wire  [3:0] video_flags,
@@ -1436,6 +1436,7 @@ end else begin : g_no_gus
 			.color_depth      (s3_color_depth),
 			.cpu_req          (s3_req),
 			.cpu_wr           (s3_wr),
+			.cpu_is_mmio      (~s3_io_req),
 			.cpu_addr         (s3_addr),
 			.cpu_be           (s3_be),
 			.cpu_wdata        (s3_wdata),

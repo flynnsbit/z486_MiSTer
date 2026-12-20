@@ -3,6 +3,7 @@
 // packed 0x8100..0x814E, PIX_TRANS 0x0000..0x7FFF / 0xE2E8) directly against the
 // HPS DDR3 SVGA framebuffer (base 0x3F80_0000).
 
+(* altera_attribute = "-name OPTIMIZATION_TECHNIQUE AREA; -name QII_AUTO_PACKED_REGISTERS NORMAL" *)
 module s3_accel #(
     parameter [28:0] FB_BASE_WORDS = 29'h07F0_0000 // byte address 0x3F80_0000 >> 3
 ) (
@@ -16,6 +17,7 @@ module s3_accel #(
     // Unified 32-bit CPU access (I/O ports & MMIO)
     input  wire        cpu_req,
     input  wire        cpu_wr,
+    input  wire        cpu_is_mmio,
     input  wire [15:0] cpu_addr,
     input  wire  [3:0] cpu_be,
     input  wire [31:0] cpu_wdata,
@@ -39,13 +41,13 @@ module s3_accel #(
 );
 
 // ----------------------------------------------------------------------------
-// 512-entry x 52-bit Write Command/Data FIFO (M10K BRAM)
-// Entry = {addr[15:0], be[3:0], wdata[31:0]}
+// 512-entry x 53-bit Write Command/Data FIFO (M10K BRAM)
+// Entry = {is_mmio, addr[15:0], be[3:0], wdata[31:0]}
 // ----------------------------------------------------------------------------
 localparam FIFO_BITS  = 9;
 localparam FIFO_DEPTH = 1 << FIFO_BITS;
 
-(* ramstyle = "M10K, no_rw_check" *) reg [51:0] fifo_mem [0:FIFO_DEPTH-1];
+(* ramstyle = "M10K, no_rw_check" *) reg [52:0] fifo_mem [0:FIFO_DEPTH-1];
 reg [FIFO_BITS-1:0] fifo_wr_ptr;
 reg [FIFO_BITS-1:0] fifo_rd_ptr;
 reg [FIFO_BITS:0]   fifo_cnt;
@@ -53,14 +55,14 @@ reg [FIFO_BITS:0]   fifo_cnt;
 wire fifo_empty = (fifo_cnt == 0);
 wire fifo_high  = (fifo_cnt >= 10'd496);
 
-reg [51:0] fifo_rd_q;
+reg [52:0] fifo_rd_q;
 reg        fifo_rd_valid;
 wire       fifo_pop;
 wire       fifo_push = enable && cpu_req && cpu_wr && !fifo_high;
 
 always @(posedge clk) begin
     if (fifo_push)
-        fifo_mem[fifo_wr_ptr] <= {cpu_addr, cpu_be, cpu_wdata};
+        fifo_mem[fifo_wr_ptr] <= {cpu_is_mmio, cpu_addr, cpu_be, cpu_wdata};
     if (fifo_pop)
         fifo_rd_q <= fifo_mem[fifo_rd_ptr];
 end
@@ -129,16 +131,28 @@ localparam [3:0]
     E_WR_DST    = 4'd7,
     E_NEXT      = 4'd8,
     E_PT_UNPACK = 4'd9,
-    E_SSV_NEXT  = 4'd10;
+    E_SSV_NEXT  = 4'd10,
+    E_PT_RD     = 4'd11,
+    E_PT_RD_W   = 4'd12,
+    E_POLY_EDGE = 4'd13;
 
 reg [3:0] eng_state;
 wire eng_busy = (eng_state != E_IDLE);
 assign busy = !fifo_empty || fifo_rd_valid || eng_busy;
 assign ddr_din = (color_depth == 2'd0) ? {8{wr_px[7:0]}} : (color_depth == 2'd3) ? {2{wr_px}} : {4{wr_px[15:0]}};
 
+wire [15:0] cpu_dw = {cpu_addr[15:2], 2'b00};
+wire is_pt_rd = cpu_req && !cpu_wr && ((cpu_is_mmio && !cpu_addr[15]) || (cpu_dw == 16'hE2E8)) && wait_active && !wait_cmd[0];
+reg        pt_rd_done;
+reg [31:0] pt_rd_acc;
+reg  [2:0] pt_rd_bytes, pt_rd_idx;
+reg  [1:0] pt_rd_shift;
+reg        pt_rd_rowend;
+
 wire is_stat_rd = (cpu_addr[15:1] == 15'h4D74) || (cpu_addr[15:1] == 15'h408C) ||
                   (cpu_addr[15:1] == 15'h2174) || (cpu_addr[15:1] == 15'h40F6);
-wire rd_needs_drain = cpu_req && !cpu_wr && !is_stat_rd && (!fifo_empty || fifo_rd_valid || eng_busy);
+wire rd_needs_drain = cpu_req && !cpu_wr && !is_stat_rd &&
+                      ((!fifo_empty || fifo_rd_valid || eng_busy) || (is_pt_rd && !pt_rd_done));
 assign cpu_wait = enable && ((cpu_req && cpu_wr && fifo_high) || rd_needs_drain);
 
 assign fifo_pop = enable && (eng_state == E_IDLE) && !fifo_rd_valid && !fifo_empty;
@@ -159,6 +173,8 @@ always @(*) begin
         4'd4:  mf_rd_val = {4'd0, clip_x2};
         4'd5:  mf_rd_val = {4'd0, pix_cntl};
         4'd6:  mf_rd_val = {4'd0, control1};
+        4'd7:  mf_rd_val = {4'd0, curx};
+        4'd8:  mf_rd_val = {4'd0, cury};
         4'd10: mf_rd_val = {4'd0, control2};
         default: mf_rd_val = 16'd0;
     endcase
@@ -173,7 +189,14 @@ always @(posedge clk) begin
     end else if (cpu_req && !cpu_wr && !rd_needs_drain && !rd_fired) begin
         cpu_rvalid <= 1'b1;
         rd_fired   <= 1'b1;
-        case ({cpu_addr[15:2], 2'b00})
+        if (pt_rd_done) begin
+            case (pt_rd_shift)
+                2'd1:    cpu_rdata <= {pt_rd_acc[23:0], 8'd0};
+                2'd2:    cpu_rdata <= {pt_rd_acc[15:0], 16'd0};
+                2'd3:    cpu_rdata <= {pt_rd_acc[7:0],  24'd0};
+                default: cpu_rdata <= pt_rd_acc;
+            endcase
+        end else case ({cpu_addr[15:2], 2'b00})
             16'h42E8: cpu_rdata <= 32'd0;
             16'h4AE8: cpu_rdata <= {16'd0, advfunc_cntl};
             16'h8118,
@@ -300,7 +323,8 @@ localparam [2:0]
     OP_PAT    = 3'd2,
     OP_LINE_B = 3'd3,
     OP_LINE_V = 3'd4,
-    OP_PT     = 3'd5;
+    OP_PT     = 3'd5,
+    OP_POLY   = 3'd6;
 
 reg  [2:0] op_kind;
 reg [11:0] sx, sy;
@@ -328,8 +352,11 @@ reg        pt_cur_bit;
 reg        pt_newline;
 
 wire        addr_is_src  = (eng_state == E_RD_SRC) || (eng_state == E_RD_SRC_W);
-wire [11:0] addr_x_in    = addr_is_src ? ((op_kind == OP_PAT) ? (sx_start + {9'd0, dx_pos[2:0]}) : sx) : dx_pos;
-wire [11:0] addr_y_in    = addr_is_src ? ((op_kind == OP_PAT) ? (sy       + {9'd0, dy_pos[2:0]}) : sy) : dy_pos;
+wire        addr_is_ptrd = (eng_state == E_PT_RD)  || (eng_state == E_PT_RD_W);
+wire [11:0] addr_x_in    = addr_is_ptrd ? wait_x :
+                           addr_is_src  ? ((op_kind == OP_PAT) ? (sx_start + {9'd0, dx_pos[2:0]}) : sx) : dx_pos;
+wire [11:0] addr_y_in    = addr_is_ptrd ? wait_y :
+                           addr_is_src  ? ((op_kind == OP_PAT) ? (sy       + {9'd0, dy_pos[2:0]}) : sy) : dy_pos;
 wire [23:0] shared_baddr = calc_byte_addr(addr_x_in, addr_y_in, screen_width_sel, color_depth);
 reg [23:0] cur_dst_baddr;
 reg [15:0] cur_mix;
@@ -339,10 +366,11 @@ reg        fast_en;
 reg ddr_own;
 assign ddr_active = ddr_own;
 
-wire [15:0] f_addr  = fifo_rd_q[51:36];
-wire  [3:0] f_be    = fifo_rd_q[35:32];
-wire [31:0] f_wdata = fifo_rd_q[31:0];
-wire [15:0] f_dw    = {f_addr[15:2], 2'b00};
+wire        f_is_mmio = fifo_rd_q[52];
+wire [15:0] f_addr    = fifo_rd_q[51:36];
+wire  [3:0] f_be      = fifo_rd_q[35:32];
+wire [31:0] f_wdata   = fifo_rd_q[31:0];
+wire [15:0] f_dw      = {f_addr[15:2], 2'b00};
 
 wire px_in_clip = !dx_pos[11] && !dy_pos[11] &&
                   (dx_pos >= clip_x1) && (dx_pos <= clip_x2) &&
@@ -467,11 +495,14 @@ always @(posedge clk) begin
         wait_half_valid<= 1'b0;
         ssv_second     <= 1'b0;
         fast_en        <= 1'b0;
+        pt_rd_done     <= 1'b0;
+        pt_rd_acc      <= 32'd0;
     end else begin
         if (rd_fired && !cpu_wr) begin
-            if ({cpu_addr[15:2], 2'b00} == 16'hBEE8)
+            if (pt_rd_done)
+                pt_rd_done <= 1'b0;
+            else if ({cpu_addr[15:2], 2'b00} == 16'hBEE8)
                 read_sel <= read_sel + 4'd1;
-
         end
 
         case (eng_state)
@@ -479,10 +510,26 @@ always @(posedge clk) begin
                 ddr_own <= 1'b0;
                 ddr_we  <= 1'b0;
                 ddr_rd  <= 1'b0;
-                if (fifo_empty && !fifo_rd_valid)
+                if (fifo_empty && !fifo_rd_valid && !is_pt_rd)
                     rc_valid <= 1'b0;
-                if (fifo_rd_valid)
+                if (fifo_rd_valid) begin
                     eng_state <= E_DECODE;
+                end else if (fifo_empty && is_pt_rd && !pt_rd_done) begin
+                    pt_rd_acc    <= 32'd0;
+                    pt_rd_idx    <= 3'd0;
+                    pt_rd_rowend <= 1'b0;
+                    case (cpu_be)
+                        4'b1111: begin pt_rd_bytes <= 3'd4; pt_rd_shift <= 2'd0; end
+                        4'b0011: begin pt_rd_bytes <= 3'd2; pt_rd_shift <= 2'd0; end
+                        4'b1100: begin pt_rd_bytes <= 3'd2; pt_rd_shift <= 2'd2; end
+                        4'b0001: begin pt_rd_bytes <= 3'd1; pt_rd_shift <= 2'd0; end
+                        4'b0010: begin pt_rd_bytes <= 3'd1; pt_rd_shift <= 2'd1; end
+                        4'b0100: begin pt_rd_bytes <= 3'd1; pt_rd_shift <= 2'd2; end
+                        4'b1000: begin pt_rd_bytes <= 3'd1; pt_rd_shift <= 2'd3; end
+                        default: begin pt_rd_bytes <= 3'd2; pt_rd_shift <= 2'd0; end
+                    endcase
+                    eng_state <= E_PT_RD;
+                end
             end
 
             E_DECODE: begin
@@ -493,7 +540,7 @@ always @(posedge clk) begin
                 pt_wval      = f_wdata;
                 eng_state    <= E_IDLE;
 
-                if (!f_addr[15] || (f_dw == 16'hE2E8)) begin
+                if ((f_is_mmio && !f_addr[15]) || (f_dw == 16'hE2E8)) begin
                     is_pix_trans = 1'b1;
                     case (f_be)
                         4'b1111: begin pt_wlen = 3'd4; pt_wval = f_wdata; end
@@ -537,8 +584,9 @@ always @(posedge clk) begin
                         end
                         16'h8120: backcolor <= f_wdata;
                         16'h8124: forecolor <= f_wdata;
-                        16'h8128: writemask <= f_wdata;
-                        16'h812C: readmask  <= f_wdata;
+                        16'h8128: writemask     <= f_wdata;
+                        16'h812C: readmask      <= f_wdata;
+                        16'h8130: color_compare <= f_wdata;
                         16'h8134: begin
                             if (f_be[1:0] != 2'b00) backmix <= f_wdata[15:0];
                             if (f_be[3:2] != 2'b00) foremix <= f_wdata[31:16];
@@ -783,10 +831,23 @@ always @(posedge clk) begin
                             end
                         end
 
-                        3'd3: begin // Polygon Fill endpoint tracking
+                        3'd3: begin // CMD_POLY: Solid scanline trapezoid fill reusing idle BLT/Bresenham regs (0 new FFs)
+                            // sx=xl, dx_start=xr, sx_start=x2, sy=y2, y_rem=dy, bres_axstp[11:0]=dx, bres_e=err, dir_x=sx_dir
                             if (cury <= desty[11:0]) begin
-                                curx <= destx[11:0];
-                                cury <= desty[11:0];
+                                wait_active <= 1'b0;
+                                sx          <= curx;
+                                dx_start    <= curx;
+                                sx_start    <= destx[11:0];
+                                sy          <= desty[11:0];
+                                y_rem       <= desty[11:0] - cury;
+                                bres_axstp  <= {2'b00, (destx[11:0] >= curx) ? (destx[11:0] - curx) : (curx - destx[11:0])};
+                                dir_x       <= (destx[11:0] >= curx);
+                                bres_e      <= 14'sd0;
+                                dy_pos      <= cury;
+                                dir_y       <= 1'b1;
+                                line_draw   <= launch_cmd[0] && launch_cmd[4];
+                                op_kind     <= OP_POLY;
+                                eng_state   <= E_POLY_EDGE;
                             end
                         end
 
@@ -1176,8 +1237,118 @@ always @(posedge clk) begin
                         eng_state <= E_PT_UNPACK;
                     end
 
+                    OP_POLY: begin
+                        if (x_rem != 12'd0) begin
+                            x_rem     <= x_rem - 12'd1;
+                            dx_pos    <= dx_pos + 12'd1;
+                            eng_state <= E_STEP;
+                        end else if (dy_pos < sy) begin
+                            sx        <= dx_start;
+                            dy_pos    <= dy_pos + 12'd1;
+                            bres_e    <= bres_e + bres_axstp;
+                            eng_state <= E_POLY_EDGE;
+                        end else begin
+                            curx      <= sx_start;
+                            cury      <= sy;
+                            eng_state <= E_IDLE;
+                        end
+                    end
+
                     default: eng_state <= E_IDLE;
                 endcase
+            end
+
+            E_POLY_EDGE: begin
+                if (y_rem == 12'd0) begin
+                    dx_pos    <= (sx <= sx_start) ? sx : sx_start;
+                    x_rem     <= (sx <= sx_start) ? (sx_start - sx) : (sx - sx_start);
+                    dx_start  <= sx_start;
+                    eng_state <= E_STEP;
+                end else if ($unsigned(bres_e) >= {2'b00, y_rem}) begin
+                    bres_e    <= bres_e - {2'b00, y_rem};
+                    dx_start  <= dir_x ? (dx_start + 12'd1) : (dx_start - 12'd1);
+                end else begin
+                    dx_pos    <= (sx <= dx_start) ? sx : dx_start;
+                    x_rem     <= (sx <= dx_start) ? (dx_start - sx) : (sx - dx_start);
+                    eng_state <= E_STEP;
+                end
+            end
+
+            E_PT_RD: begin
+                if (!wait_active || pt_rd_rowend || pt_rd_idx >= pt_rd_bytes) begin
+                    pt_rd_done <= 1'b1;
+                    eng_state  <= E_IDLE;
+                end else if (color_depth == 2'd3 && pt_rd_bytes == 3'd2 && wait_half_valid) begin
+                    pt_rd_acc       <= {16'd0, wait_half_data};
+                    wait_half_valid <= 1'b0;
+                    pt_rd_done      <= 1'b1;
+                    eng_state       <= E_IDLE;
+                end else if (rc_valid && rc_tag == shared_baddr[21:3]) begin : pt_rd_hit
+                    reg [31:0] spx;
+                    spx = extract_pixel(rc_data, shared_baddr[2:0], color_depth) & dmask;
+                    case (color_depth)
+                        2'd0: begin
+                            case (pt_rd_idx[1:0])
+                                2'd0: pt_rd_acc[7:0]   <= spx[7:0];
+                                2'd1: pt_rd_acc[15:8]  <= spx[7:0];
+                                2'd2: pt_rd_acc[23:16] <= spx[7:0];
+                                2'd3: pt_rd_acc[31:24] <= spx[7:0];
+                            endcase
+                            pt_rd_idx <= pt_rd_idx + 3'd1;
+                        end
+                        2'd1, 2'd2: begin
+                            if (pt_rd_idx[1]) pt_rd_acc[31:16] <= spx[15:0];
+                            else              pt_rd_acc[15:0]  <= spx[15:0];
+                            pt_rd_idx <= pt_rd_idx + 3'd2;
+                        end
+                        default: begin
+                            if (pt_rd_bytes == 3'd2) begin
+                                pt_rd_acc       <= {16'd0, spx[15:0]};
+                                wait_half_data  <= spx[31:16];
+                                wait_half_valid <= 1'b1;
+                                pt_rd_idx       <= 3'd2;
+                            end else begin
+                                pt_rd_acc <= spx;
+                                pt_rd_idx <= 3'd4;
+                            end
+                        end
+                    endcase
+                    if (wait_xrem == 12'd0) begin
+                        pt_rd_rowend <= 1'b1;
+                        wait_x       <= wait_x1;
+                        wait_xrem    <= map_cnt;
+                        wait_y       <= dir_y ? (wait_y + 12'd1) : (wait_y - 12'd1);
+                        if (wait_yrem == 12'd0) begin
+                            wait_active <= 1'b0;
+                            curx        <= wait_x1;
+                            cury        <= dir_y ? (wait_y + 12'd1) : (wait_y - 12'd1);
+                        end else begin
+                            wait_yrem <= wait_yrem - 12'd1;
+                        end
+                    end else begin
+                        wait_x    <= dir_x ? (wait_x + 12'd1) : (wait_x - 12'd1);
+                        wait_xrem <= wait_xrem - 12'd1;
+                    end
+                end else if (!ddr_own) begin
+                    if (start_ok) begin
+                        ddr_own  <= 1'b1;
+                        ddr_rd   <= 1'b1;
+                        ddr_addr <= FB_BASE_WORDS | {10'd0, shared_baddr[21:3]};
+                    end
+                end else if (!ddr_busy) begin
+                    ddr_rd    <= 1'b0;
+                    eng_state <= E_PT_RD_W;
+                end
+            end
+
+            E_PT_RD_W: begin
+                if (ddr_dout_ready) begin
+                    ddr_own   <= 1'b0;
+                    rc_valid  <= 1'b1;
+                    rc_tag    <= shared_baddr[21:3];
+                    rc_data   <= ddr_dout;
+                    eng_state <= E_PT_RD;
+                end
             end
 
             E_SSV_NEXT: begin

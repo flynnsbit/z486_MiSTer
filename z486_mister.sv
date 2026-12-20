@@ -265,7 +265,7 @@ wire        video_f60;
 wire [19:0] vga_start_addr;
 wire  [8:0] vga_width;
 wire [10:0] vga_height;
-wire  [8:0] vga_stride;
+wire  [9:0] vga_stride;
 wire        vga_dotdiv;
 wire        vga_doublescan;
 wire        tv_ilace;

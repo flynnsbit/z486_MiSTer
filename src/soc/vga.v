@@ -241,7 +241,7 @@ module vga #(
 	output reg  [6:0]   vga_wr_seg,
 	output reg  [6:0]   vga_rd_seg,
 	output reg  [8:0]   vga_width,
-	output reg  [8:0]   vga_stride,
+	output reg  [9:0]   vga_stride,
 	output reg [10:0]   vga_height,
 	output reg  [3:0]   vga_flags,
 	output              vga_chain4,
@@ -517,7 +517,7 @@ reg [1:0]   crtc_cursor_skew;
 
 reg [19:0]  crtc_address_start;
 reg [1:0]   crtc_address_byte_panning;
-reg [8:0]   crtc_address_offset;
+reg [9:0]   crtc_address_offset;
 reg [19:0]  crtc_address_cursor;
 reg         crtc_address_doubleword;
 reg         crtc_address_byte;
@@ -828,7 +828,7 @@ always @(posedge clk_sys) begin
 		crtc_horizontal_total[8]          <= 0;
 		crtc_horizontal_blanking_start[8] <= 0;
 		crtc_horizontal_retrace_start[8]  <= 0;
-		crtc_address_offset[8]            <= 0;
+		crtc_address_offset[9:8]          <= 2'd0;
 	end
 	else if(is_et4k && crtc_io_write && crtc_io_index == 7'h3f) begin
 		crtc_horizontal_total[8]          <= io_writedata[0];
@@ -842,7 +842,7 @@ always @(posedge clk_sys) begin
 		crtc_horizontal_retrace_start[8]  <= io_writedata[4];
 	end
 	else if(is_s3 && crtc_io_write && s3_u2 && crtc_io_index == 7'h51) begin
-		crtc_address_offset[8]            <= io_writedata[4];
+		crtc_address_offset[9:8]          <= io_writedata[5:4];
 	end
 end
 
@@ -907,7 +907,7 @@ always @(*) begin
 		7'h4e: host_io_read_crtc = is_s3 ? {2'd0, s3_hgc_posx_r} : 8'h00;
 		7'h4f: host_io_read_crtc = is_s3 ? {2'd0, s3_hgc_posy_r} : 8'h00;
 		7'h50: host_io_read_crtc = is_s3 ? s3_cr50 : 8'h00;
-		7'h51: host_io_read_crtc = is_s3 ? {s3_cr51[7:6], 1'b0, crtc_address_offset[8], s3_bank[5:4], crtc_address_start[17:16]} : 8'h00;
+		7'h51: host_io_read_crtc = is_s3 ? {s3_cr51[7:6], crtc_address_offset[9:8], s3_bank[5:4], crtc_address_start[17:16]} : 8'h00;
 		7'h53: host_io_read_crtc = is_s3 ? s3_cr53 : 8'h00;
 		7'h55: host_io_read_crtc = is_s3 ? s3_cr55 : 8'h00;
 		7'h58: host_io_read_crtc = is_s3 ? s3_cr58 : 8'h00;
@@ -1646,7 +1646,7 @@ always @(posedge clk_vga) if (render_ce) begin
 	else if(dot_memory_load_first_in_frame)    memory_address <= memory_address_start_reg;
 	else if(dot_memory_load_first_in_line)     memory_address <= (vz_rep || (!scanline_skip_vertical_repeat &&
 	                                                             (memory_row_scan_double || memory_row_scan_reg < crtc_row_max))) ? memory_start_line :
-	                                                                                                                              memory_start_line + { 6'd0, crtc_address_offset[8:0], 1'b0 };
+	                                                                                                                              memory_start_line + { 5'd0, crtc_address_offset[9:0], 1'b0 };
 	else if(dot_memory_load)                   memory_address <= memory_address + 16'd1;
 end
 
