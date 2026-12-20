@@ -1,232 +1,162 @@
-# z486_MiSTer, native VGA output fork
+# z486_MiSTer — eXoWin3x S3 Hardware-Accelerated Core (`exodos-win3x-s3accel`)
 
-This is a fork of [nand2mario/z486_MiSTer](https://github.com/nand2mario/z486_MiSTer).
-The changes were written by an AI (Claude); the goals came from the repository owner,
-who tested every build on real hardware. It changes what the MiSTer analog output
-carries: the core's own raster, as a VGA card would send it, instead of the scaler's
-fixed-mode picture. The SVGA modes come out of that port as well, in 256 colours, 15/16-bit
-and 24-bit, up to 1024x768. The core also has a Gravis UltraSound, as an experiment, and
-everything of upstream z486, whose README is at the end of this file.
+A specialized **Windows 3.1 / eXoWin3x** MiSTer FPGA core branch implementing **S3 Vision864 / Trio64 8514/A 2D hardware acceleration**, a **64×64 hardware mouse cursor (HGC)**, **OSD-selectable VGA card + BIOS ROM loading**, and **eXoDOS/eXoWin3x-native Sound Blaster 16 defaults** — engineered so converted **eXoWin3x** games run natively on MiSTer FPGA **without swapping Windows 3.1 drivers or rewriting base video/audio configurations**.
 
-## Quick start
-
-Copy `z486nv_<date>.rbf` from the [Releases page](../../releases) to `/media/fat/_Computer`,
-or let update_all do it ([Installing and updating](#installing-and-updating)). The boot
-ROMs, the disk images, the SDRAM module and the MiSTer main version are the stock core's.
-Then find your display:
-
-| Your display | MiSTer.ini | OSD | What to expect |
-|---|---|---|---|
-| **VGA monitor** on the analog port | `composite_sync=0` | nothing to set | What a VGA card shows: 31.5 kHz lines, 70 Hz in the 400-line DOS modes, 60 Hz in 640x480, one monitor adjustment for every DOS mode. Any VGA monitor will do. Not shown: 1280x1024, the 16-colour modes at 1024x768 and above, 800x600 in 24 bit. |
-| **15 kHz TV or arcade monitor** on the analog port | `composite_sync=1` if the set wants its sync on one line, as SCART sets do | Audio & Video: `Analog output` to `TV 15kHz`, then the TV options below | 320x200 and 320x240 games as true 240p. Text and the 640-wide modes lose every other row, or flicker when interlaced. 800x600 and above turn the screen dark green until the program leaves the mode. |
-| **HDMI display** | nothing; `vsync_adjust=0` or `1` if the display refuses 70 Hz | nothing to set | The scaler's picture, as on every core, at the same time as the analog port. The filters of the Video processing menu work as on other cores since release 20. |
-| **HDMI-to-VGA DAC** on the HDMI connector (direct video) | `direct_video=1`, and `composite_sync=0` for a VGA monitor behind it | nothing to set | The same raster as on the analog port, with exact pixel timing. `forced_scandoubler=1`, if the ini has it for other cores, is ignored: this raster is never below 31 kHz. |
-| **Scaler with a direct-video input** (RetroTINK 4K) on the HDMI connector | `direct_video=1` | nothing to set | The raster arrives digitally, pixel for pixel, and MiSTer tells the scaler the picture's size and place: the cleanest path to a modern display. A user runs it on a RetroTINK 4K, where the automatic crop starts three dots late; a crop set by hand gives the complete picture ([issue 3](https://github.com/janisc/z486_MiSTer/issues/3)). I do not have such a scaler: reports, measurements and any help are welcome. |
-
-The TV options appear in the menu while `Analog output` is `TV 15kHz`:
-
-| TV option | Choices | When to use which |
-|---|---|---|
-| `TV picture` | `Native size`, `Fill` | `Native size` shows 200 rows as 200 lines, with a black band above and below. `Fill` stretches them to 240 lines. |
-| `TV H-position`, `TV V-position` | steps | Centre the picture on your set. |
-| `TV hi-res modes` | `Line drop`, `Interlace` | For text and the 640-wide modes: every other row, or all rows as two fields, sharp but flickering. |
-| `TV frame rate` | `60 Hz`, `Native` | `60 Hz` for consumer sets, which do not lock to VGA's 70 Hz. `Native` for arcade monitors and PVMs that do. |
-
-[docs/DISPLAYS.md](docs/DISPLAYS.md) has the reasons and the details for each display.
-
-## What is new in release 20
-
-- **The HDMI scaler's filters work.** The filters of the Video processing menu had no effect
-  on this core, and a picture scaled by anything but a whole number had uneven pixels
-  ([issue 6](https://github.com/janisc/z486_MiSTer/issues/6)). The fork now builds the
-  framework's full scaler, as the stock core does.
-- Everything else is release 19's: the analog output, direct video, the TV output, the
-  Gravis UltraSound and the CPU of z486 20261211. Nothing in the settings resets.
-- This README is shorter and written for users. How things work and how each release is
-  tested moved to [docs/](docs/README.md).
-- The fork's DOS test programs are in the repository: 26 small programs for checking a VGA,
-  a scaler or a Gravis UltraSound, most of which run on any PC
-  ([tests/programs](tests/programs/README.md)).
-
-Every release is in [CHANGELOG.md](CHANGELOG.md).
-
-## Installing and updating
-
-**By hand.** Copy `z486nv_<date>.rbf` from the [Releases page](../../releases) to
-`/media/fat/_Computer`, next to the stock core if you keep one. Everything else is
-the stock core's: the boot ROMs and disk images in `/media/fat/games/Z486`, the SDRAM
-module, the MiSTer main version (see the upstream README at the end). Every build
-made along the way, with notes, is in [`builds/`](builds/BUILDS.md).
-
-**With update_all or the MiSTer Downloader.**
-From release 17 on both can install the core and keep it current, through a database of the
-fork's own; the core is not part of the MiSTer distribution or of update_all's lists. Put a
-file named
-`downloader_z486nv.ini` into the root of the SD card (`/media/fat`), next to
-`downloader.ini`, with these three lines:
-
-```ini
-[z486nv]
-db_url = https://raw.githubusercontent.com/janisc/z486_MiSTer/db/db.json
-filter = z486nv
-```
-
-The file is also [on the `db` branch](../../blob/db/downloader_z486nv.ini), ready to copy.
-From then on every run of update_all or of the Downloader installs the current
-`z486nv_<date>.rbf` in `_Computer` and removes the one it installed before. That one file
-is all the database touches: no ROMs, no disk images, no settings, and nothing of the
-stock core, which keeps coming from upstream. A core you copied in by hand under an older
-date is not removed, so delete it once. The `filter` line keeps a download filter of your
-own, if you have set one, from skipping this core. Drop-in files like this are read by
-Downloader 2.4 (March 2026) and newer; the same three lines at the end of `downloader.ini`
-do the same. To leave, delete the ini file and the core.
-
-**Beside the stock core.**
-The builds are named `z486nv_<date>` (nv for native video) so they sit next to the
-stock `z486_<date>.rbf` in `_Computer`; load whichever you want. Both report the same
-core name to MiSTer, so they share `config/Z486.CFG` (OSD settings, boot order, the
-mounted images), the `games/Z486` folder and the `[z486]` section of MiSTer.ini. The
-OSD's bottom line shows `nv-yymmdd` on this fork and, from z486 20261012 on, `vyymmdd`
-on the stock core, which is how you tell which one is loaded.
-
-## Gravis UltraSound
-
-The core has one since release 11, as an experiment and off by default. Switch
-`Gravis UltraSound` to `On` on the OSD's Audio & Video page: port 240h, IRQ 7, DMA 7, 1 MB of
-sample memory, so `SET ULTRASND=240,7,7,7,7` in AUTOEXEC.BAT. The Sound Blaster stays at
-220h, IRQ 5, DMA 1 and 5, so one disk can serve both. Gravis's own software (ULTRINIT, the
-patch set, the players) is not included. The resources are fixed, and the card has not been
-tried together with an SVGA game. [docs/GUS.md](docs/GUS.md) has the rest.
-
-## UniVBE
-
-You do not need it for games that use the BIOS's VBE 1.2 modes, which includes the
-15/16/24-bit hi-colour ones. Games that require VBE 2.0 need SciTech UniVBE or Display Doctor
-5.3a or later; those identify the card as an ET4000 and install. If you install a
-new core build over an old UniVBE setup, run UVCONFIG once: it caches what it
-detected, including the RAMDAC.
-
-## Known limits
-
-Limits that belong to one display are in the table at the top. The others:
-
-- **Three menu options of the stock core are gone:** `VSync`, `16/24bit mode` and
-  `16bit format`. None is needed here: the analog port carries the real timing, and the
-  pixel format is what the BIOS or the driver sets, as on a real card.
-- **Two parts of the stock build are left out for room:** upstream's hardware debugger
-  (`z486-dbg`) and the composite and S-Video encoder (`vga_mode=svideo` or `cvbs`).
-- **UniVBE's own 640x350 and 640x400 15-bit modes** do not reach a CRT, and its 35 Hz modes
-  do not reach a TV. The BIOS's 15-bit modes are fine.
-- **When a program misbehaves,** try `CPU Pipeline: Compatible` on the OSD's Hardware page
-  first.
-
-## Reporting a problem
-
-Open an issue on this repository. What helps most:
-
-- the release, as the OSD's bottom line shows it (`nv-yymmdd`);
-- the display and how it is connected: analog port, HDMI or direct video, and the model
-  of the monitor or TV;
-- the program, and its video mode if you know it;
-- the video settings of your MiSTer.ini (`composite_sync`, `vsync_adjust`,
-  `vga_scaler`, `direct_video`) and the OSD's `Analog output`;
-- a photo of the screen, which says more than a description.
-
-If you can, try the same on the stock core (`z486_<date>.rbf`). A fault that is there
-too comes with what the fork inherits, and upstream is the place for it
-([nand2mario/z486_MiSTer](https://github.com/nand2mario/z486_MiSTer), or the forum
-thread linked in the upstream README below); one that only the fork shows is ours.
-
-## The project
-
-**Built on.** Release 20 is built on z486 20261211 (nand2mario main `26631b2`). The CPU is upstream's,
-unchanged; the fork changes the video path and adds the sound card. Which upstream version
-each release was built on is in [CHANGELOG.md](CHANGELOG.md).
-
-**Tested.** Every release binary is tried on real hardware before it goes out, with the fork's own DOS
-test programs, an automatic launch check over a few dozen games, simulation and
-measurements read back from the hardware. No release is run through every game, so reports
-are welcome. [docs/TESTING.md](docs/TESTING.md) has the methods, the games and the record
-of each release.
-
-**Upstream.** Three fixes have gone out. In December 2026 the first picture dot of 800x600, three
-register corrections in the VGA block and the Audio Boost fix were offered as pull
-requests: ao486 merged them (MiSTer-devel/ao486_MiSTer #257, #258 and #259), at z486 they
-are open (nand2mario/z486_MiSTer #134, #135 and #136). Whether the native video output
-itself goes upstream is open. This started as an experiment and we are happy with the
-result, but more testing by more people is needed first. Do not wait for pull requests: the code is
-here under the same terms as the files it lives in (the ao486 BSD licence for the
-video code, Apache 2.0 for the z486 CPU), so if you want it somewhere, take it
-there.
-
-## More documentation
-
-- [docs/](docs/README.md): the displays in detail, how the video output works, the pixel
-  clock, the picture's position, the Gravis UltraSound, how it is tested.
-- [CHANGELOG.md](CHANGELOG.md): what each release changed.
-- [builds/](builds/BUILDS.md): the rbf of every build made along the way, with notes.
-
-The changes are on branch `native-vga`; `main` tracks upstream, and `db` carries the MiSTer
-Downloader's database of the fork. The upstream README, as it is in the version this fork
-is built on, follows at the end of this file after the thanks.
-
-## Thanks
-
-This fork exists because of other people's work:
-
-- **nand2mario** for the z486 CPU and the z486_MiSTer core, the platform all of this
-  runs on, and for keeping it moving.
-- **Aleksander Osman** for ao486, whose VGA and ET4000 model (`src/soc/vga.v`) is
-  what the native output extends.
-- **Alexey Melnikov (sorgelig)** and the MiSTer-devel contributors for the MiSTer
-  framework, the analog output path and the scaler integration, and **Till Harbaum**
-  for the origins of the HPS interface.
-- **TEMLIB** for the ascal scaler, including the August 2026 fix this fork carries.
-- **xolod79** for the Gravis UltraSound: the GF1 chip model and its register glue
-  come from the GUS branch of his ao486_MiSTer fork (since merged into MiSTer-devel's
-  ao486), and the GF1 file is his, unchanged.
-- SciTech's VBETEST, the DOSBox-X project and the CRT Terminator SCROLL tool did the
-  measuring and the reference work during testing.
+> [!NOTE]
+> **Fork Lineage & Credits**
+> - **Forked from:** [janisc/z486_MiSTer](https://github.com/janisc/z486_MiSTer) (`native-vga` branch, Release 20 @ `e264c28`) — native VGA raster scanout, SVGA 8/15/16/24bpp linebuffer, HDMI scaler filter restoration, and DOS test suite.
+> - **Upstream MiSTer Core:** [nand2mario/z486_MiSTer](https://github.com/nand2mario/z486_MiSTer)
+> - **CPU Submodule (`src/z486`):** Forked from [nand2mario/z486](https://github.com/nand2mario/z486) at **[flynnsbit/z486](https://github.com/flynnsbit/z486/tree/exodos-s3-mmio)** (`exodos-s3-mmio` @ `aeb4d6d`), adding uncached device-page mapping for the S3 linear framebuffer & MMIO aperture.
+> - **Sibling branches in this fork (`flynnsbit/z486_MiSTer`):**
+>   - [`exodos-sb16-gus`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-sb16-gus) — Coexisting eXoDOS SB16 (`220/I7/D1/H5`) + Gravis UltraSound (`240/D3/I5`) for DOS packs.
+>   - [`exodos-s3-vbios`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-s3-vbios) — Adds OSD Video Card + VGA BIOS ROM selector on top of `exodos-sb16-gus`.
+>   - **`exodos-win3x-s3accel`** *(this branch)* — Dedicated Windows 3.1 / eXoWin3x core trading GUS & 15 kHz TV downscaling for full S3 Vision864/Trio64 2D hardware acceleration & HGC on Cyclone V.
 
 ---
 
-> **The original README.** Everything below is nand2mario's README of the upstream
-> core, as it is in the version this fork is built on, unchanged.
+## Why This Core Exists: Exact 1:1 Hardware Parity with eXoWin3x (DOSBox)
 
-# z486 MiSTer core
+The **eXoWin3x** preservation collection pre-configures hundreds of Windows 3.1 games around a single, consistent virtual PC specification in DOSBox (`machine=svga_s3`):
 
-z486_MiSTer is a PC core for MiSTer built around the
-[z486 CPU](https://github.com/nand2mario/z486), an 80486-class pipelined FPGA
-CPU written in SystemVerilog with integrated x87 floating-point support.
+- **Video:** S3 Trio64 / Vision864 SVGA with Windows 3.1 driver **`S3VSND.DRV` + `VDDS3VSN.386`** and **`fastmmio=on`** (8-bit 256-color, 16-bit HiColor, and 32-bit TrueColor at `640×480`, `800×600`, and `1024×768`), relying on **8514/A 2D BitBlt / RectFill / Line / PixTrans acceleration** and the **S3 64×64 hardware cursor**.
+- **Audio:** Sound Blaster 16 at **`A220 I7 D1 H5 P330 T6`** (`SB16SND.DRV` + `SB16FM.DRV` OPL3 FM + MPU-401).
 
-At 85 MHz on the DE10-Nano, the `20261211` release runs the maximum-detail
-DOOM timedemo at **42.4 FPS**, 3DBench at **86.2 FPS**, PC Player Benchmark at
-**20.7 FPS**, Quake at **11.7 FPS**, and Norton SysInfo at **236.7** — roughly
-486DX4-100 to Am5x86-133 class across DOS, Windows 3.11, Windows 95, and
-Windows NT 4.0.
+On stock `ao486` or generic ET4000/VBE cores, running eXoWin3x packs forces invasive workarounds:
+1. **Driver surgery:** Replacing `S3VSND.DRV` / `VDDS3VSN.386` with generic `VBESVGA.DRV` / `VDDVBE.386` across `SYSTEM.INI` and per-game overrides, losing 2D hardware blitting and hardware cursor rendering.
+2. **Broken `fastmmio=on` & color depths:** Per-game `[DISPLAY]` settings (`color-format=16|24|32`, `screen-size=640|800|1024`, `fastmmio=on`) fail or fall back to unaccelerated software draws.
+3. **WinG recalibration & IRQ mismatches:** Swapping video drivers invalidates pre-calibrated `WIN.INI [WinG]` profiles (triggering 2-minute red-swirl benchmarks), while stock AO486's IRQ 5 reset default conflicts with eXoWin3x's IRQ 7 SB16 driver settings.
 
-The core uses MiSTer SDRAM for system memory and supports 16, 32, 64, or 128 MB
-configurations. Video hardware provides VGA and ET4000-compatible SVGA modes.
+**The goal of `exodos-win3x-s3accel` is zero-translation hardware fidelity:** match the exact S3 + SB16 hardware that eXoWin3x was built for, so converting and copying eXoWin3x titles to a MiSTer VHD works **directly with their stock Windows 3.1 `S3VSND.DRV` + `VDDS3VSN.386` + `SB16SND.DRV` drivers and base `.INI` configs untouched**.
 
-## Trying It
+### Hardware & Software Alignment Matrix
 
-z486_MiSTer requires an SDRAM module. The SDRAM XS-D v2.5 module has been
-verified to work. It also requires MiSTer main `MiSTer_20260823` or newer;
-run `Scripts` → `update` before installing the core.
+| Subsystem | eXoWin3x DOSBox Reference | `z486_MiSTer` (`exodos-win3x-s3accel`) |
+|---|---|---|
+| **Graphics Chipset** | `machine=svga_s3` (S3 Trio64 / Vision864) | OSD-selectable **S3 Vision864** / **S3 Trio64** (+ ET4000AX / Standard VGA) with authentic CRTC `CR2D..CR6F` & Sequencer `SR08..SR1F` |
+| **VGA BIOS** | S3 Vision864 / Trio64 BIOS | Direct-DDR `boot1` ROM loader (`0x30100000`) tested with PCem S3 Vision864 / Trio64 ROMs |
+| **2D Acceleration** | 8514/A ports + S3 MMIO (`fastmmio=on`) | Full RTL **`s3_accel.sv`**: 8514/A I/O (`0x42E8..0xFEE8`) + MMIO (`0xA0000..0xAFFFF`, packed `0x8100..0x814E`, `PIX_TRANS`) mastering HPS DDR3 directly |
+| **Hardware Cursor** | S3 64×64 2bpp HGC (`CR45..CR4F`) | Native scanline-double-buffered 64×64 2bpp HGC overlay in `svga_linebuf.sv` |
+| **Color Depths & Modes** | 8 / 15 / 16 / 24 / 32bpp up to 1024×768 | Native 8 / 15 / 16 / 24 / 32bpp (`XRGB8888`) scanout up to 1024×768 |
+| **Windows 3.1 Video Driver** | `S3VSND.DRV` + `VDDS3VSN.386` (`fastmmio=on`) | **Unchanged** — boots directly with stock `S3VSND.DRV` + `VDDS3VSN.386` |
+| **Sound Card & IRQ** | SB16 `A220 I7 D1 H5 P330 T6` + OPL3 | SB16 reset default aligned to **IRQ 7** (`220/I7/D1/H5/P330/T6`) + OPL3 FM (`SB16SND.DRV` / `SB16FM.DRV`) |
+| **CD-ROM Mounting** | DOSBox `imgmount d ...` | Native MiSTer `IMGSET` ATA `0xFA` mounting external BIN/CUE/ISO under `/cd/<game>/` |
 
-Download the latest build from the
-[releases page](https://github.com/nand2mario/z486_MiSTer/releases), then place
-the files as follows:
+---
 
-- `z486_*.rbf` in `/media/fat/_Computer`
-- [boot0.rom](verilator/boot0.rom), [boot1.rom](verilator/boot1.rom), and disk
-  images (`.vhd`) in `/media/fat/games/Z486`
+## Detailed Core Changes (Diff vs. `janisc/z486_MiSTer@e264c28`)
 
-Development and compatibility discussion is available in the
-[MiSTer FPGA forum thread](https://misterfpga.org/viewtopic.php?t=10667).
+Every RTL modification on this branch since upstream Release 20 (`e264c28`):
 
-## Shared folders, CPU speed, and debugging
+### 1. S3 Vision864 / Trio64 8514/A 2D Hardware Accelerator (`src/soc/s3_accel.sv`)
+- Implements classic **8514/A I/O ports (`0x42E8..0xFEE8`)** alongside **S3 MMIO (`0xA0000..0xAFFFF`)**, **packed MMIO (`0x8100..0x814E`)**, and **`PIX_TRANS` (`0x0000..0x7FFF` / `0xE2E8`)** executing directly against the HPS DDR3 SVGA framebuffer (`0x3F80_0000`).
+- **512-entry × 52-bit M10K write command/data FIFO** decoupling bursty Windows 3.1 GDI / `fastmmio=on` writes from DDR3 arbiter latency.
+- **Parallel QWORD fast-fill engine** (`7e5c7d7`): replaced the serial QWORD fill loop with parallel min/mask calculation for 85 MHz timing closure.
+- **Cyclone V area optimization (~850 ALMs saved)** (`b48eda1`, `a6a5ce1`): 4-LUT ROP unit, combinational `ddr_din` byte/word replication, single shared `calc_byte_addr` datapath, and trimmed write-only shadow registers.
 
-* [MISTERFS](doc/misterfs.md) shares `/media/fat/games/Z486/shared` with DOS using the current ao486 driver. If using EMM386, reserve `CE00-CFFF` before loading the driver.
-* The OSD offers Full, 56, 30, 15, 6, 5, 4 and 3 MHz-equivalent execution rates. Existing four-speed SYSCTL commands remain compatible; use the OSD for the four new rates. The [SYSCTL interface](doc/sysctl.md) documents core/version detection for future utility updates.
-* The [hardware debugger](doc/hw_debug.md) (`tools/z486-dbg`) provides non-intrusive live status/CPI inspection, hardware breakpoints, exception/watchdog traps, cycle/instruction stepping, trace ring capture, and live `CR3` page-table walks over SSH on the DE10-Nano.
+### 2. S3 Extended Registers, 64×64 Hardware Cursor (HGC), & 32bpp Scanout (`src/soc/vga.v`, `src/soc/svga_linebuf.sv`, `src/memory/main_memory.sv`, `src/iobus_adapter.sv`, `src/system.sv`)
+- Added **S3 Extended CRTC (`CR2D..CR6F`)** with proper `CR38` (`0x48`) / `CR39` (`0xA5`) register lock semantics and compact MLAB backing, plus **S3 Extended Sequencer (`SR08..SR1F`)** lock/storage.
+- Added **S3 64×64 2bpp Hardware Cursor (`CR45..CR4F`)** composited directly in `svga_linebuf.sv` using a double-buffered 128-bit scanline fetch.
+- Extended native SVGA scanout in `svga_linebuf.sv` to support **32bpp `XRGB8888`** alongside 8/15/16/24bpp.
+- Wired `s3_mmio_rgn` (`0x000A_0000..0x000A_FFFF` and S3 new-MMIO aperture above `vga_lfb_base`) and dynamic linear framebuffer decode (`vga_lfb_en`, `vga_lfb_base`) in `src/memory/main_memory.sv`.
+
+### 3. OSD-Selectable Video Card & Direct-DDR VGA BIOS Loader (`4e49cf3`)
+- Added OSD hardware menu options in `z486_mister.sv`:
+  - **`Video Card` (`status[116:115]`):** `ET4000AX` | `S3 Trio64` | `S3 Vision864` | `Standard VGA`
+  - **`VGA BIOS (boot1)` (`FC5`, `30100000`):** Direct-DDR loader for `.ROM` / `.BIN` / `.VBI` VGA BIOS images (tested with ROMs from [PCem-ROMs](https://github.com/BaRRaKudaRain/PCem-ROMs)).
+
+### 4. Uncached S3 LFB / MMIO CPU Device-Page Fix (`flynnsbit/z486@aeb4d6d`, pinned in `1e2701d`)
+- Updated `is_device_page(pfn)` in `src/z486/z486_pkg.sv` to include the upper 1 GB physical address range (`&pfn[19:18]`, `0xC0000000–0xFFFFFFFF`):
+  ```systemverilog
+  function automatic logic is_device_page(input logic [19:0] pfn);
+      is_device_page = (pfn[19:5] == 15'h5) || (pfn[19:10] == 10'h03E) || (&pfn[19:18]);
+  endfunction
+  ```
+- Ensures the z486 L1 data cache never caches S3 linear framebuffer (`0xE0000000` / `0xF0000000` / `0xC0000000`) or S3 MMIO register accesses.
+
+### 5. eXoDOS / eXoWin3x Sound Blaster 16 Default IRQ (`9c5198e`)
+- Changed reset default in `src/soc/sound/sound.v` from IRQ 5 to **IRQ 7** (`{sbp, irq_10_en, irq_7_en} <= 3'b001`), matching DOSBox and eXoWin3x's default `SET BLASTER=A220 I7 D1 H5 P330 T6` out of the box.
+
+### 6. Cyclone V DE10-Nano Fit Budget & Intentional Trade-offs (`c2346cf`, `dc3d24f`, `a6a5ce1`)
+The DE10-Nano's Cyclone V (`5CSEBA6U23I7`) has 41,910 ALMs. To fit the full 6-stage z486 CPU + x87 FPU + SB16/OPL3 + native SVGA + full S3 8514/A 2D accelerator + 64×64 HGC cleanly:
+- **Gravis UltraSound disabled (`ENABLE_GUS = 1'b0`)** — Windows 3.1 / eXoWin3x uses SB16 + OPL3/MIDI rather than GUS. *(Use the `exodos-sb16-gus` branch for GUS DOS games.)*
+- **15 kHz TV downscaler omitted** (`dc3d24f`) — Windows 3.1 SVGA (`640×480`–`1024×768`) targets HDMI and 31 kHz+ VGA monitors/scalers rather than 240p CRT TVs.
+
+| Quartus Prime 17.0.2 Fit Metric (`5CSEBA6U23I7`) | Usage |
+|---|---|
+| **Logic utilization (ALMs)** | **41,271 / 41,910 (98%)** |
+| **M10K RAM Blocks** | **515 / 553 (93%)** |
+| **Block Memory Bits** | 3,776,297 / 5,662,720 (67%) |
+| **DSP Blocks** | 62 / 112 (55%) |
+| **Registers** | 36,060 |
+| **PLLs** | 4 / 6 (67%) |
+
+---
+
+## Companion Research & Verified eXoWin3x Top 100 Showcase
+
+Alongside this FPGA core, we built and visually verified a **100-game eXoWin3x Top 100 MiSTer Pack** (`eXoWin3x_Top100.vhd`, `4.0 GB` FAT32 MS-DOS 7.1 + `33.87 GB` across 70 external CD-ROMs) using **[ExoDOSConverter/scripts/win3x_pack_builder.py](https://github.com/flynnsbit/ExoDOSConverter/blob/master/scripts/win3x_pack_builder.py)** and **[ao486-sandbox](https://github.com/flynnsbit/ao486-sandbox)**.
+
+- **Verification Score:** **100 / 100 games visually verified live in Windows 3.1** across 9 iterative build/test rounds (plus `S3VSND.DRV` / `fastmmio=on` spot-check in DOSBox Staging `machine=svga_s3`).
+- **Full 100-game report, gallery, and all 100 screenshots:** [ao486-sandbox/research/exowin3x_top100_evidence_report.md](https://github.com/flynnsbit/ao486-sandbox/blob/main/research/exowin3x_top100_evidence_report.md)
+
+### Example Verified eXoWin3x Titles (640×480, 800×600, 1024×768, & 16-bit HiColor)
+
+| *Myst* (1993) — 640×480 CD-ROM | *Sid Meier's Civilization II* (1996) — 800×600 CD-ROM |
+|---|---|
+| ![Myst 640x480](docs/exowin3x/myst_640x480.png) | ![Civilization II 800x600](docs/exowin3x/civ2_800x600.png) |
+| *SimCity 2000: CD Collection* (1996) — 1024×768 CD-ROM | *The Dark Eye* (1995) — 16-bit HiColor CD-ROM |
+| ![SimCity 2000 1024x768](docs/exowin3x/simcity2000_1024x768.png) | ![The Dark Eye 16bpp](docs/exowin3x/dark_eye_16bpp.png) |
+
+#### 20-Game Visual Verification Contact Sheet (Games #001–#020)
+![eXoWin3x Top 100 Contact Sheet 1](docs/exowin3x/exowin3x_contact_sheet_1.png)
+
+### Key Windows 3.1 / MS-DOS 7.1 Findings Engineered During Pack Validation
+Building a single unified `C:\WINDOWS` VHD for 100 eXoWin3x games uncovered 8 systemic compatibility bugs (all backported into `ExoDOSConverter/scripts/win3x_pack_builder.py`):
+1. **MS-DOS 7.1 `W3XSTART` `IO.SYS` 3-byte patch:** Required to boot Windows 3.1 Enhanced Mode (`WIN /3`) cleanly on FAT32 MS-DOS 7.1.
+2. **MS-DOS 7.1 `COPY /Y ... C:\WINDOWS` trailing-backslash bug:** Dropping the trailing `\` prevents silent failure when staging per-game `WIN.INI` / `WAVEMIX.INI` / game `.INI` files.
+3. **`RUNEXIT.EXE` CWD preservation:** Placing `RUNEXIT.EXE` in `C:\WINDOWS\` and invoking `WIN.COM /3 RUNEXIT <exe>` (without a drive prefix) preserves the DOS working directory for 15+ CWD-relative games (*Outpost*, *Out of This World*, *YDKJ 1–3*, *EarthSiege 2*, *SimEarth*, *SimLife*).
+4. **Pre-calibrated `[WinG]` profiles:** Shipping calibrated `WIN.INI [WinG]` entries for `S3VSND.DRV` (8/16/32bpp) and `VBESVGA.DRV` (8/16/24bpp) across `640×480`–`1024×768` eliminates the 2-minute WinG benchmark on 26+ WinG titles.
+5. **Hybrid Mac/PC ISO9660 CDs (`MSCDEX.EXE`):** Automatically swaps `SHSUCDX.COM /u` → `MSCDEX.EXE /D:IDE-CD /L:D` for CDs with ISO9660 Associated Files (`FLAGS & 4`: *YDKJ Vol. 2 & 3*, *AweSome Animated Monster Maker*).
+6. **Win32s 1.30c + OLE 2.03 alignment:** Upgraded 7 unified `C:\WINDOWS\SYSTEM` OLE2 DLLs to `2.3.130.168` + `Paging=On` in `SYSTEM.INI` (*Creatures*).
+7. **True 16-bit FreeDOS `CHOICE.EXE`:** Replaced `JChoice` for all 12 multi-option menu games.
+8. **Per-game fixes:** `WarHammerFB` `REG.DAT` keys via `REGEDIT.EXE`, Sierra `SIERRAW.EXE -o ...RESOURCE.WIN` (*KQ7*, *SQ6*), `GADGET` QuickTime 1.1 DLL deduplication, and stripping external Roland `rdmpu401.drv` popups.
+
+---
+
+## Quick Start on MiSTer FPGA
+
+1. Copy the compiled core (`z486nv_win3x_s3accel_<date>.rbf`) to `/media/fat/_Computer/`.
+2. Place your S3 Vision864 VGA BIOS ROM (e.g. from PCem-ROMs) in `/media/fat/games/Z486/`.
+3. Launch the core on MiSTer and open the **OSD → Hardware** menu:
+   - Set **Video Card** → **`S3 Vision864`** (or `S3 Trio64` to match your chosen VBIOS).
+   - Load your S3 ROM under **`VGA BIOS (boot1)`** (if not named `boot1.rom` by default).
+   - Mount **`eXoWin3x_Top100.vhd`** as **IDE 0-0**.
+4. Save OSD settings and reset. The pack boots straight into MyMenu and launches Windows 3.1 titles with native **`S3VSND.DRV` + `VDDS3VSN.386` + `fastmmio=on`** and **SB16 (`A220 I7 D1 H5`)**.
+   - *(Tip: `C:\SETVIDEO.BAT S3` / `C:\SETVIDEO.BAT VBE` is included on the VHD if you ever want to test the same VHD on a non-S3 core or QEMU.)*
+
+---
+
+## Building From Source
+
+Clone this branch with its `src/z486` submodule (`flynnsbit/z486@exodos-s3-mmio`):
+
+```bash
+git clone --recurse-submodules -b exodos-win3x-s3accel https://github.com/flynnsbit/z486_MiSTer.git
+cd z486_MiSTer
+```
+
+Build with **Quartus Prime 17.0.2 Lite** (for example via the MiSTer Quartus Docker image `ghcr.io/raetro/quartus:mister`):
+
+```bash
+docker run --rm -v "$PWD:/build" -w /build ghcr.io/raetro/quartus:mister \
+  quartus_sh --flow compile z486_mister
+```
+
+The resulting bitstream is written to `output_files/z486_mister.rbf`.
+
+---
+
+## Upstream Documentation
+
+All original documentation from `janisc/z486_MiSTer` (native VGA output, display/scaler behavior, dot clock, testing, and changelog) remains intact in:
+- [docs/README.md](docs/README.md) · [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) · [docs/DISPLAYS.md](docs/DISPLAYS.md) · [docs/TESTING.md](docs/TESTING.md) · [CHANGELOG.md](CHANGELOG.md)
