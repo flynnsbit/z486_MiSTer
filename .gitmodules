@@ -1,7 +1,7 @@
 [submodule "src/z486"]
 	path = src/z486
-	url = https://github.com/nand2mario/z486.git
-	branch = main
+	url = https://github.com/flynnsbit/z486.git
+	branch = exodos-s3-mmio
 [submodule "verilator/cosim/86Box"]
 	path = verilator/cosim/86Box
 	url = https://github.com/nand2mario/86Box.git
