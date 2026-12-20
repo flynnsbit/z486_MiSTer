@@ -68,13 +68,14 @@ module svga_linebuf
 	input             vsync,           // vertical sync (level, active high)
 	input             doublescan,      // each framebuffer line is displayed twice
 	input             rep2,            // TV zoom: raster line n+2 repeats n+1 (sampled at the end of line n)
-	input             dotdiv,          // sequencer dot clock divided by two: a dot lasts two ce_pix
+	input       [1:0] dotdiv,          // 0=1x, 1=2x, 2=4x dots per pixel
 	input      [19:0] start_addr,      // CRTC start address (4-byte units)
 	input       [9:0] stride_words,    // CRTC offset register = line stride in 64-bit words
 	input       [8:0] width_words,     // displayed width in 64-bit words (8 bytes each)
 
 	// S3 64x64 2bpp Hardware Cursor (CR45..CR4F)
 	input             hgc_en,
+	input             hgc_x11,
 	input      [10:0] hgc_orgx,
 	input      [10:0] hgc_orgy,
 	input       [5:0] hgc_posx,
@@ -147,8 +148,10 @@ wire        px24_adv = (ph24 == 2'd0) | first_dot;                // 24bpp: this
 wire  [9:0] px24_new = not_displaying ? 10'd0 : px24 + 1'd1;      // (blanking prefetches pixel 0)
 wire [11:0] b24_off  = {px24_new, 1'b0} + px24_new;              // 24bpp: byte offset of that pixel (3p)
 reg        nd_d, vs_d;
-reg         dot_ph;                                              // dotdiv: second clock of the dot
-wire        dot_adv = ~dotdiv | dot_ph | first_dot;              // this ce_pix starts a new dot
+reg  [1:0] dot_ph;                                               // dotdiv phase counter (2x or 4x)
+wire       dot_adv = (dotdiv == 2'd0) ? 1'b1 :
+                     (dotdiv == 2'd1) ? (dot_ph[0] | first_dot) :
+                                        ((dot_ph == 2'd3) | first_dot); // this ce_pix starts a new dot
 wire [10:0] x_next = not_displaying ? 11'd0 : dot_adv ? x_cnt + 1'd1 : x_cnt;
 
 // fetch request to the engine (single entry; the engine latches it on accept)
@@ -203,7 +206,7 @@ always @(posedge clk) begin
 		if (ce_pix) begin
 			nd_d       <= not_displaying;
 			x_cnt      <= x_next;
-			dot_ph     <= first_dot ? 1'b0 : ~dot_ph;         // free-running (the pixel clock enable
+			dot_ph     <= first_dot ? 2'd0 : (dot_ph + 2'd1);         // free-running (the pixel clock enable
 			                                                  // must keep running in blanking), realigned
 			                                                  // at the first displayed dot of the line
 			case (bpp)
@@ -272,26 +275,29 @@ wire [23:0] raw_rgb   = (bpp == 2'd3) ? raw_rgb32 : (bpp == 2'd2) ? rgb24 : rgb1
 reg         hgc_hit [0:1];
 reg  [63:0] hgc_row_lo [0:1];
 reg  [63:0] hgc_row_hi [0:1];
+wire [10:0] hgc_x_cur  = (bpp == 2'd2) ? {1'b0, px24} : x_disp;
 wire [10:0] hgc_x_end  = hgc_orgx + {5'd0, (6'd63 - hgc_posx)};
-wire        hgc_on_px  = hgc_en && hgc_hit[y_par] && (x_disp >= hgc_orgx) && (x_disp <= hgc_x_end);
-wire  [5:0] hgc_cx     = x_disp[5:0] - hgc_orgx[5:0] + hgc_posx;
+wire        hgc_on_px  = hgc_en && hgc_hit[y_par] && (hgc_x_cur >= hgc_orgx) && (hgc_x_cur <= hgc_x_end);
+wire  [5:0] hgc_cx     = hgc_x_cur[5:0] - hgc_orgx[5:0] + hgc_posx;
 wire [127:0] hgc_row   = {hgc_row_hi[y_par], hgc_row_lo[y_par]};
 wire [31:0] hgc_dw     = hgc_row[{hgc_cx[5:4], 5'd0} +: 32];
 wire  [2:0] hgc_bpos   = 3'd7 - hgc_cx[2:0];
 wire        hgc_bit_a  = hgc_dw[{1'b0, hgc_cx[3], hgc_bpos}];
 wire        hgc_bit_b  = hgc_dw[{1'b1, hgc_cx[3], hgc_bpos}];
+wire  [1:0] hgc_mode   = hgc_x11 ? (hgc_bit_b ? (hgc_bit_a ? 2'b01 : 2'b00) : 2'b10)
+                                 : {hgc_bit_a, hgc_bit_b};
 wire [23:0] hgc_fg_rgb = (bpp == 2'd1) ? rgb16(hgc_fore[15:0]) : hgc_fore;
 wire [23:0] hgc_bg_rgb = (bpp == 2'd1) ? rgb16(hgc_back[15:0]) : hgc_back;
 
 assign pixel = !hgc_on_px ? raw_pixel :
-               ({hgc_bit_a, hgc_bit_b} == 2'b00) ? hgc_back[7:0] :
-               ({hgc_bit_a, hgc_bit_b} == 2'b01) ? hgc_fore[7:0] :
-               ({hgc_bit_a, hgc_bit_b} == 2'b11) ? ~raw_pixel    : raw_pixel;
+               (hgc_mode == 2'b00) ? hgc_back[7:0] :
+               (hgc_mode == 2'b01) ? hgc_fore[7:0] :
+               (hgc_mode == 2'b11) ? ~raw_pixel    : raw_pixel;
 
 assign rgb   = !hgc_on_px ? raw_rgb :
-               ({hgc_bit_a, hgc_bit_b} == 2'b00) ? hgc_bg_rgb :
-               ({hgc_bit_a, hgc_bit_b} == 2'b01) ? hgc_fg_rgb :
-               ({hgc_bit_a, hgc_bit_b} == 2'b11) ? ~raw_rgb   : raw_rgb;
+               (hgc_mode == 2'b00) ? hgc_bg_rgb :
+               (hgc_mode == 2'b01) ? hgc_fg_rgb :
+               (hgc_mode == 2'b11) ? ~raw_rgb   : raw_rgb;
 
 // 16bpp word -> RGB888 (top bits replicated), same interpretation as the HPS scaler
 function [23:0] rgb16(input [15:0] w);
@@ -310,7 +316,7 @@ endfunction
 localparam [2:0] S_IDLE = 3'd0, S_ISSUE = 3'd1, S_DATA = 3'd2, S_HGC_ISSUE = 3'd3, S_HGC_DATA = 3'd4;
 reg  [2:0] state;
 reg [28:0] cur_addr;
-reg  [8:0] words_left;
+reg  [9:0] words_left;
 reg  [7:0] burst_left;
 reg        hgc_fetch_need;
 reg        hgc_fetch_buf;
@@ -338,8 +344,8 @@ always @(posedge clk) begin
 				if (req_valid & ~req_taken & ~ddr_busy) begin
 					req_taken      <= 1;
 					cur_addr       <= FB_BASE_WORDS + {10'd0, start_lat[19:1]} + req_line * stride_words;
-					words_left     <= (bpp == 2'd3) ? {width_words[6:0], 2'b00} :
-					                  (bpp == 2'd1) ? {width_words[7:0], 1'b0} : width_words;
+					words_left     <= (bpp == 2'd3) ? {width_words[7:0], 2'b00} :
+					                  (bpp == 2'd1) ? {1'b0, width_words[7:0], 1'b0} : {1'b0, width_words};
 					lb_wr_addr     <= {req_buf, 9'd0};
 					hgc_hit[req_buf] <= hgc_y_match;
 					hgc_fetch_need <= hgc_y_match;
@@ -355,14 +361,14 @@ always @(posedge clk) begin
 				end
 				else if (~ddr_rd) begin
 					ddr_addr     <= cur_addr;
-					ddr_burstcnt <= (words_left >= 9'd8) ? 8'd8 : words_left[7:0];
-					burst_left   <= (words_left >= 9'd8) ? 8'd8 : words_left[7:0];
+					ddr_burstcnt <= (words_left >= 10'd8) ? 8'd8 : words_left[7:0];
+					burst_left   <= (words_left >= 10'd8) ? 8'd8 : words_left[7:0];
 					ddr_rd       <= 1;
 				end
 				else if (~ddr_busy) begin
 					ddr_rd     <= 0;
 					cur_addr   <= cur_addr + {21'd0, ddr_burstcnt};
-					words_left <= words_left - {1'b0, ddr_burstcnt};
+					words_left <= words_left - {2'b00, ddr_burstcnt};
 					state      <= S_DATA;
 				end
 			end

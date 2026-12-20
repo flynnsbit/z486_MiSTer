@@ -48,9 +48,11 @@ module vibrato
 (
     input wire clk,
     input wire sample_clk_en,
+    input wire [BANK_NUM_WIDTH-1:0] bank_num,
+    input wire [OP_NUM_WIDTH-1:0] op_num,
     input wire [REG_FNUM_WIDTH-1:0] fnum,
     input wire dvb,
-    output logic [VIB_VAL_WIDTH-1:0] vib_val_p2 = 0
+    output logic signed [VIB_VAL_WIDTH:0] vib_val_p2 = 0
 );
     localparam VIBRATO_INDEX_WIDTH = 13;
 
@@ -68,10 +70,10 @@ module vibrato
 
     /*
      * Low-Frequency Oscillator (LFO)
-     * 6.07Hz (Sample Freq/2**13)
+     * 6.07Hz (Sample Freq/2**13) — increment once per sample, not 36x per sample!
      */
     always_ff @(posedge clk)
-        if (sample_clk_en)
+        if (sample_clk_en && bank_num == 0 && op_num == 0)
             vibrato_index_p1 <= vibrato_index_p1 + 1;
 
     always_comb delta0_p1 = fnum_p1 >> 7;
@@ -79,6 +81,8 @@ module vibrato
     always_comb delta2_p1 = !dvb_p1 ? delta1_p1 >> 1 : delta1_p1;
 
     always_ff @(posedge clk)
-        vib_val_p2 <= ((vibrato_index_p1 >> 10) & 4) != 0 ? ~delta2_p1 : delta2_p1;
+        vib_val_p2 <= ((vibrato_index_p1 >> 10) & 4) != 0
+                    ? -$signed({1'b0, delta2_p1})
+                    :  $signed({1'b0, delta2_p1});
 endmodule
 `default_nettype wire

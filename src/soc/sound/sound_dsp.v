@@ -487,7 +487,7 @@ end
 
 always @(posedge clk) begin
 	if(!rst_n || sw_reset)                                                        irq8 <= 1'b0;
-	else if((dma_finished || pause_finished || dma_auto_restart) && ~dma_16_req)  irq8 <= 1'b1;
+	else if(((dma_finished || dma_auto_restart) && ~dma_16_req) || pause_finished) irq8 <= 1'b1;
 	else if(trg_irq8)                                                             irq8 <= 1'b1;
 	else if(io_read_valid && io_address == 4'hE)                                  irq8 <= 1'b0;
 end
@@ -507,7 +507,7 @@ end
 
 always @(posedge clk) begin
 	if(!rst_n || sw_reset)                                                        irq16 <= 1'b0;
-	else if((dma_finished || pause_finished || dma_auto_restart) && dma_16_req)   irq16 <= 1'b1;
+	else if((dma_finished || dma_auto_restart) && dma_16_req)                     irq16 <= 1'b1;
 	else if(cmd_trigger_irq16)                                                    irq16 <= 1'b1;
 	else if(io_read_valid && io_address == 4'hF)                                  irq16 <= 1'b0;
 end

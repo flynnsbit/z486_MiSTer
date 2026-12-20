@@ -65,6 +65,7 @@ module timers
     logic irq;
 
     always_ff @(posedge clk) begin
+        irq_rst <= 0;
         if (opl3_reg_wr.valid) begin
             if (opl3_reg_wr.bank_num == 0 && opl3_reg_wr.address == 2)
                 timer1 <= opl3_reg_wr.data;
@@ -73,11 +74,14 @@ module timers
                 timer2 <= opl3_reg_wr.data;
 
             if (opl3_reg_wr.bank_num == 0 && opl3_reg_wr.address == 4) begin
-                irq_rst <= opl3_reg_wr.data[7];
-                mt1 <= opl3_reg_wr.data[6];
-                mt2 <= opl3_reg_wr.data[5];
-                st2 <= opl3_reg_wr.data[1];
-                st1 <= opl3_reg_wr.data[0];
+                if (opl3_reg_wr.data[7])
+                    irq_rst <= 1;
+                else begin
+                    mt1 <= opl3_reg_wr.data[6];
+                    mt2 <= opl3_reg_wr.data[5];
+                    st2 <= opl3_reg_wr.data[1];
+                    st1 <= opl3_reg_wr.data[0];
+                end
             end
         end
 

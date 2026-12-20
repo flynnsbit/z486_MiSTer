@@ -62,7 +62,7 @@ module calc_phase_inc
     logic signed [REG_FNUM_WIDTH+2**REG_BLOCK_WIDTH-1-1:0] pre_mult_p0;
     logic signed [REG_FNUM_WIDTH+2**REG_BLOCK_WIDTH-1-1:0] pre_mult_p1 = 0;
     logic signed [PHASE_ACC_WIDTH-1:0] post_mult_p2 = 0;
-    logic [VIB_VAL_WIDTH-1:0] vib_val_p2;
+    logic signed [VIB_VAL_WIDTH:0] vib_val_p2;
     logic [PIPELINE_DELAY:1] vib_p;
     logic [$clog2(30)-1:0] multiplier_p1 = 0;
 
@@ -103,7 +103,7 @@ module calc_phase_inc
 
     always_comb
         if (vib_p[2])
-            phase_inc_p2 = post_mult_p2 + vib_val_p2;
+            phase_inc_p2 = post_mult_p2 + PHASE_ACC_WIDTH'(signed'(vib_val_p2));
         else
             phase_inc_p2 = post_mult_p2;
 

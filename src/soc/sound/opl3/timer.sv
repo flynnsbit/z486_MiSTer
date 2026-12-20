@@ -73,7 +73,7 @@ module timer
         .edge_detected(start_timer_set_pulse)
     );
 
-    always_comb tick_pulse = tick_counter == TICK_TIMER_COUNT_VALUE - 1;
+    always_comb tick_pulse = start_timer && (tick_counter == TICK_TIMER_COUNT_VALUE - 1);
 
     always_ff @(posedge clk)
         if (start_timer) begin

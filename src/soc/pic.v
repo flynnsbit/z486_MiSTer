@@ -229,8 +229,8 @@ reg [7:0] irr;
 always @(posedge clk) begin
 	if(rst_n == 1'b0)                 irr <= 8'h00;
 	else if(init_icw1)                irr <= 8'h00;
-	else if(acknowledge_not_spurious) irr <= (irr & interrupt_input & ~interrupt_vector_bits) | ((~ltim) ? edge_detect : interrupt_input);
-	else                              irr <= (irr & interrupt_input)                          | ((~ltim) ? edge_detect : interrupt_input);
+	else if(acknowledge_not_spurious) irr <= (~ltim) ? ((irr & ~interrupt_vector_bits) | edge_detect) : (interrupt_input & ~interrupt_vector_bits);
+	else                              irr <= (~ltim) ? (irr | edge_detect) : interrupt_input;
 end
 
 wire [7:0] writedata_mask = 8'h01 << io_writedata[2:0];
@@ -335,9 +335,10 @@ always @(posedge clk) begin
 end
 
 always @(posedge clk) begin
-	if(rst_n == 1'b0)            interrupt_vector <= 8'd0;
-	else if(init_icw1)           interrupt_vector <= 8'd0;
-	else if(irq || interrupt_do) interrupt_vector <= { interrupt_offset, irq_value };
+	if(rst_n == 1'b0)               interrupt_vector <= 8'd0;
+	else if(init_icw1)              interrupt_vector <= 8'd0;
+	else if(spurious_start || spurious) interrupt_vector <= { interrupt_offset, 3'd7 };
+	else if(irq || interrupt_do)    interrupt_vector <= { interrupt_offset, irq_value };
 end
 
 wire [7:0] interrupt_vector_bits = 8'h01 << interrupt_vector[2:0];

@@ -229,6 +229,7 @@ module vga #(
 	output      [1:0]   s3_color_depth,
 	output              s3_32bpp,
 	output              s3_hgc_en,
+	output              s3_hgc_x11,
 	output     [10:0]   s3_hgc_orgx,
 	output     [10:0]   s3_hgc_orgy,
 	output      [5:0]   s3_hgc_posx,
@@ -261,7 +262,7 @@ module vga #(
 	output              vga_lf_nd,          // 1 outside the display window (same stage as the DAC index mux)
 	output              vga_lf_vsync,       // vertical sync, active high
 	output              vga_lf_doublescan,
-	output              vga_lf_dotdiv,      // sequencer dot clock divided by two (a dot lasts two ce)
+	output      [1:0]   vga_lf_dotdiv,      // 0=1x, 1=2x, 2=4x pixel clock divider for native linebuf
 	output              vga_lf_rep2,        // TV zoom: the scanline two ahead repeats the one ahead (fetch it again)
 	input               fb_native,          // 1: take the DAC index from fb_pixel inside the display window (8bpp)
 	input       [7:0]   fb_pixel,
@@ -291,7 +292,7 @@ wire io_c_write = io_write & io_c_cs;
 wire io_d_read  = io_read  & io_d_cs;
 wire io_d_write = io_write & io_d_cs;
 
-assign vga_chain4    = seq_access_chain4;
+assign vga_chain4    = seq_access_chain4 || (is_s3 && s3_cr31[3]);
 assign vga_map_mask  = seq_map_write_enable;
 assign vga_read_plane = graph_read_map_select;
 assign vga_write_mode = graph_write_mode;
@@ -490,7 +491,7 @@ reg crtc_protect;
 //------------------------------------------------------------------------------ crtc data
 
 reg [8:0]   crtc_horizontal_total;
-reg [7:0]   crtc_horizontal_display_size;
+reg [8:0]   crtc_horizontal_display_size;
 reg [8:0]   crtc_horizontal_blanking_start;
 reg [5:0]   crtc_horizontal_blanking_end;
 reg [8:0]   crtc_horizontal_retrace_start;
@@ -542,7 +543,7 @@ reg         crtc_not_impl_address_clk_div_4;
 //------------------------------------------------------------------------------ crtc data write
 
 always @(posedge clk_sys) if(crtc_io_write && ~crtc_protect && crtc_io_index == 6'h00) crtc_horizontal_total[7:0]     <= io_writedata[7:0];
-always @(posedge clk_sys) if(crtc_io_write && ~crtc_protect && crtc_io_index == 6'h01) crtc_horizontal_display_size   <= io_writedata[7:0];
+always @(posedge clk_sys) if(crtc_io_write && ~crtc_protect && crtc_io_index == 6'h01) crtc_horizontal_display_size[7:0] <= io_writedata[7:0];
 always @(posedge clk_sys) if(crtc_io_write && ~crtc_protect && crtc_io_index == 6'h02) crtc_horizontal_blanking_start[7:0] <= io_writedata[7:0];
 
 always @(posedge clk_sys) if(crtc_io_write && ~crtc_protect && crtc_io_index == 6'h03) crtc_not_impl_display_enable_skew <= io_writedata[6:5];
@@ -659,7 +660,7 @@ always @(posedge clk_sys) begin
 		s3_lock2 <= 8'h00;
 		s3_cr31  <= 8'h00;
 		s3_cr35  <= 8'h00;
-		s3_cr36  <= 8'h9A; // 2 MB DRAM (100), VLB bus (10), 1-cycle FPM/EDO
+		s3_cr36  <= 8'h1A; // 4 MB DRAM (000), VLB bus (10), 1-cycle FPM/EDO
 		s3_cr37  <= 8'hFB;
 		s3_cr45  <= 8'h00;
 		s3_cr50  <= 8'h00;
@@ -738,9 +739,15 @@ always @(posedge clk_sys) begin
 				endcase
 			end
 		end
-	end else if(is_s3 && (io_b_read_valid || io_d_read_valid) && io_address == 4'h5 && crtc_io_index == 7'h45) begin
-		s3_hgc_fpos <= 2'd0;
-		s3_hgc_bpos <= 2'd0;
+	end else if(is_s3 && (io_b_read_valid || io_d_read_valid) && ~host_io_ignored && io_address == 4'h5) begin
+		if(crtc_io_index == 7'h45) begin
+			s3_hgc_fpos <= 2'd0;
+			s3_hgc_bpos <= 2'd0;
+		end else if(crtc_io_index == 7'h4a) begin
+			s3_hgc_fpos <= (s3_hgc_fpos >= 2'd2) ? 2'd0 : (s3_hgc_fpos + 2'd1);
+		end else if(crtc_io_index == 7'h4b) begin
+			s3_hgc_bpos <= (s3_hgc_bpos >= 2'd2) ? 2'd0 : (s3_hgc_bpos + 2'd1);
+		end
 	end
 end
 
@@ -749,12 +756,24 @@ assign vga_lfb_base     = { s3_cr59, s3_cr5a[7:6] };
 assign s3_mmio_en       = is_s3 && s3_cr53[4];
 assign s3_new_mmio_en   = is_s3 && s3_cr53[3];
 assign s3_width_sel     = { s3_cr50[7:6], s3_cr50[0] };
-assign s3_color_depth   = (s3_cr67[7:4] == 4'h3) ? 2'd1 :
-                          (s3_cr67[7:4] == 4'h5 || s3_cr50[5:4] == 2'd1) ? 2'd2 :
-                          (s3_cr67[7:4] == 4'h7 || s3_cr67[7:4] == 4'hD || s3_cr50[5:4] == 2'd2 || s3_cr50[5:4] == 2'd3) ? 2'd3 :
+wire s3_cr67_15 = (s3_cr67[7:4] == 4'h2) || (s3_cr67[7:4] == 4'h3);
+wire s3_cr67_16 = (s3_cr67[7:4] == 4'h4) || (s3_cr67[7:4] == 4'h5);
+wire s3_cr67_24 = (s3_cr67[7:4] == 4'h7) && (s3_cr50[5:4] < 2'd2);
+wire s3_cr67_32 = (s3_cr67[7:4] == 4'hD) || ((s3_cr67[7:4] == 4'h7) && (s3_cr50[5:4] >= 2'd2));
+wire s3_dac_15  = (s3_cr67[7:4] == 4'h0) && (hidac_cmd[7:5] == 3'b001 || hidac_cmd[7:5] == 3'b100 || hidac_cmd[7:5] == 3'b101);
+wire s3_dac_16  = (s3_cr67[7:4] == 4'h0) && (hidac_cmd[7:5] == 3'b010 || hidac_cmd[7:5] == 3'b011 || hidac_cmd[7:5] == 3'b110);
+wire s3_dac_24  = (s3_cr67[7:4] == 4'h0) && (hidac_cmd[7:5] == 3'b111) && (s3_cr50[5:4] < 2'd2);
+wire s3_dac_32  = (s3_cr67[7:4] == 4'h0) && (hidac_cmd[7:5] == 3'b111) && (s3_cr50[5:4] >= 2'd2);
+wire s3_is_24bpp = s3_cr67_24 || s3_dac_24;
+assign s3_color_depth   = (s3_cr67_15 || s3_dac_15) ? 2'd1 :
+                          (s3_cr67_16 || s3_dac_16) ? 2'd2 :
+                          (s3_cr67_32 || s3_dac_32 || s3_cr67_24 || s3_dac_24) ? 2'd3 :
+                          (s3_cr50[5:4] == 2'd1) ? 2'd2 :
+                          (s3_cr50[5:4] == 2'd2 || s3_cr50[5:4] == 2'd3) ? 2'd3 :
                           2'd0;
-assign s3_32bpp         = is_s3 && (s3_color_depth == 2'd3);
+assign s3_32bpp         = is_s3 && (s3_color_depth == 2'd3) && !s3_is_24bpp;
 assign s3_hgc_en        = is_s3 && s3_cr45[0];
+assign s3_hgc_x11       = is_s3 && s3_cr55[4];
 assign s3_hgc_orgx      = (s3_color_depth == 2'd3 && s3_cr45[2]) ? {1'b0, s3_hgc_orgx_r[10:1]} : s3_hgc_orgx_r;
 assign s3_hgc_orgy      = s3_hgc_orgy_r;
 assign s3_hgc_posx      = s3_hgc_posx_r;
@@ -826,18 +845,21 @@ end
 always @(posedge clk_sys) begin
 	if(~rst_n) begin
 		crtc_horizontal_total[8]          <= 0;
+		crtc_horizontal_display_size[8]   <= 0;
 		crtc_horizontal_blanking_start[8] <= 0;
 		crtc_horizontal_retrace_start[8]  <= 0;
 		crtc_address_offset[9:8]          <= 2'd0;
 	end
 	else if(is_et4k && crtc_io_write && crtc_io_index == 7'h3f) begin
 		crtc_horizontal_total[8]          <= io_writedata[0];
+		crtc_horizontal_display_size[8]   <= io_writedata[1];
 		crtc_horizontal_blanking_start[8] <= io_writedata[2];
 		crtc_horizontal_retrace_start[8]  <= io_writedata[4];
 		crtc_address_offset[8]            <= io_writedata[7];
 	end
 	else if(is_s3 && crtc_io_write && s3_u2 && crtc_io_index == 7'h5d) begin
 		crtc_horizontal_total[8]          <= io_writedata[0];
+		crtc_horizontal_display_size[8]   <= io_writedata[1];
 		crtc_horizontal_blanking_start[8] <= io_writedata[2];
 		crtc_horizontal_retrace_start[8]  <= io_writedata[4];
 	end
@@ -854,7 +876,7 @@ reg  [7:0] host_io_read_crtc;
 always @(*) begin
 	case(crtc_io_index)
 		6'h00: host_io_read_crtc = crtc_horizontal_total[7:0];
-		6'h01: host_io_read_crtc = crtc_horizontal_display_size;
+		6'h01: host_io_read_crtc = crtc_horizontal_display_size[7:0];
 		6'h02: host_io_read_crtc = crtc_horizontal_blanking_start[7:0];
 		6'h03: host_io_read_crtc = { 1'b1, crtc_not_impl_display_enable_skew, crtc_horizontal_blanking_end[4:0] };
 		6'h04: host_io_read_crtc = crtc_horizontal_retrace_start[7:0];
@@ -995,8 +1017,8 @@ always @(posedge clk_vga) begin
 	end
 end
 
-wire [1:0] s3_pll_clk = (crtc_horizontal_display_size >= 8'd120) ? 2'd2 :
-                        (crtc_horizontal_display_size >= 8'd95)  ? 2'd3 : 2'd0;
+wire [1:0] s3_pll_clk = (crtc_horizontal_display_size >= 9'd120) ? 2'd2 :
+                        (crtc_horizontal_display_size >= 9'd95)  ? 2'd3 : 2'd0;
 wire [4:0] clock_select = is_s3 ? {3'd0, (general_clock_select == 2'd3) ? s3_pll_clk : general_clock_select}
                                 : {crtc_reg31[7:6],crtc_reg34[1],general_clock_select};
 reg [27:0] pixclk_orig;
@@ -1265,7 +1287,9 @@ reg [1:0] hidac_phase;
 reg [7:0] hidac_idx, hidac_ext3;
 wire      hidac_unlocked = (hidac_cnt == 3'd4);
 wire      hidac_data_rd  = hidac_unlocked && hidac_armed && (hidac_phase == 2'd2);
-wire      dac_io = (io_c_read_valid || io_c_write) && (io_address == 4'h7 || io_address == 4'h8 || io_address == 4'h9);
+wire      s3_sdac_ext = is_s3 && (s3_cr55[1:0] == 2'b01);
+wire      dac_std_io  = !s3_sdac_ext;
+wire      dac_io = dac_std_io && (io_c_read_valid || io_c_write) && (io_address == 4'h7 || io_address == 4'h8 || io_address == 4'h9);
 wire [7:0] hidac_ext_rd = (hidac_idx == 8'h01) ? 8'h01 :        // extended register 1: "the DAC is here"
                           (hidac_idx == 8'h03) ? hidac_ext3 : 8'h00;
 always @(posedge clk_sys) begin
@@ -1277,13 +1301,19 @@ always @(posedge clk_sys) begin
 		if(dac_io) begin
 			hidac_cnt <= 3'd0; hidac_phase <= 2'd0;
 		end
-		else if(io_c_read_valid && io_address == 4'h6) begin
-			if(~hidac_unlocked)    hidac_cnt <= hidac_cnt + 3'd1;
-			else if(hidac_data_rd) begin hidac_armed <= 1'b0; hidac_phase <= 2'd0; end
+		else if(io_c_read_valid && io_address == 4'h6 && (is_et4k || is_s3) && !s3_sdac_ext) begin
+			if(~hidac_unlocked)                hidac_cnt <= hidac_cnt + 3'd1;
+			else if(is_et4k && hidac_data_rd) begin hidac_armed <= 1'b0; hidac_phase <= 2'd0; end
 		end
 		if(io_c_write && io_address == 4'h6) begin
-			if(~hidac_unlocked) dac_mask <= io_writedata[7:0];
-			else if(~hidac_armed) begin
+			if(s3_sdac_ext) begin
+				hidac_cmd <= io_writedata[7:0];
+			end else if(~hidac_unlocked || (~is_et4k && ~is_s3)) begin
+				dac_mask <= io_writedata[7:0];
+			end else if(is_s3) begin
+				hidac_cmd <= io_writedata[7:0];
+				hidac_cnt <= 3'd0;
+			end else if(~hidac_armed) begin
 				hidac_cmd   <= io_writedata[7:0];
 				hidac_armed <= io_writedata[4];
 				hidac_phase <= 2'd0;
@@ -1299,48 +1329,48 @@ always @(posedge clk_sys) begin
 		end
 	end
 end
-assign vga_dac_565 = is_s3 ? ((s3_cr67[7:4] == 4'h5) || (s3_cr67[7:4] == 4'h0 && s3_cr50[5:4] == 2'd1)) : (hidac_cmd[7] ? hidac_cmd[6] : (hidac_ext3 == 8'h03));
+assign vga_dac_565 = is_s3 ? (s3_color_depth == 2'd2) : (hidac_cmd[7] ? hidac_cmd[6] : (hidac_ext3 == 8'h03));
 
 reg       dac_is_read;
 always @(posedge clk_sys) begin
-	if(~rst_n)                                dac_is_read <= 1'd0;
-	else if(io_c_write && io_address == 4'h7) dac_is_read <= 1'b1;
-	else if(io_c_write && io_address == 4'h8) dac_is_read <= 1'b0;
+	if(~rst_n)                                               dac_is_read <= 1'd0;
+	else if(dac_std_io && io_c_write && io_address == 4'h7)  dac_is_read <= 1'b1;
+	else if(dac_std_io && io_c_write && io_address == 4'h8)  dac_is_read <= 1'b0;
 end
 
 reg [1:0] dac_cnt;
 always @(posedge clk_sys) begin
-	if(~rst_n)                                                                        dac_cnt <= 2'd0;
-	else if(io_c_write && io_address == 4'h7)                                         dac_cnt <= 2'd0;
-	else if(io_c_write && io_address == 4'h8)                                         dac_cnt <= 2'd0;
-	else if((io_c_read_valid || io_c_write) && io_address == 4'h9 && dac_cnt == 2'd2) dac_cnt <= 2'd0;
-	else if((io_c_read_valid || io_c_write) && io_address == 4'h9)                    dac_cnt <= dac_cnt + 2'd1;
+	if(~rst_n)                                                                                      dac_cnt <= 2'd0;
+	else if(dac_std_io && io_c_write && io_address == 4'h7)                                         dac_cnt <= 2'd0;
+	else if(dac_std_io && io_c_write && io_address == 4'h8)                                         dac_cnt <= 2'd0;
+	else if(dac_std_io && (io_c_read_valid || io_c_write) && io_address == 4'h9 && dac_cnt == 2'd2) dac_cnt <= 2'd0;
+	else if(dac_std_io && (io_c_read_valid || io_c_write) && io_address == 4'h9)                    dac_cnt <= dac_cnt + 2'd1;
 end
 
 reg [7:0] dac_read_index;
 always @(posedge clk_sys) begin
-	if(~rst_n)                                                            dac_read_index <= 8'd0;
-	else if(io_c_write && io_address == 4'h7)                             dac_read_index <= io_writedata[7:0];
-	else if(io_c_read_valid  && io_address == 4'h9 && dac_cnt == 2'd2)    dac_read_index <= dac_read_index + 8'd1;
+	if(~rst_n)                                                                           dac_read_index <= 8'd0;
+	else if(dac_std_io && io_c_write && io_address == 4'h7)                              dac_read_index <= io_writedata[7:0];
+	else if(dac_std_io && io_c_read_valid  && io_address == 4'h9 && dac_cnt == 2'd2)     dac_read_index <= dac_read_index + 8'd1;
 end
 
 reg [7:0] dac_write_index;
 always @(posedge clk_sys) begin
-	if(~rst_n)                                                    dac_write_index <= 8'd0;
-	else if(io_c_write && io_address == 4'h8)                     dac_write_index <= io_writedata[7:0];
-	else if(io_c_write && io_address == 4'h9 && dac_cnt == 2'd2)  dac_write_index <= dac_write_index + 8'd1;
+	if(~rst_n)                                                                  dac_write_index <= 8'd0;
+	else if(dac_std_io && io_c_write && io_address == 4'h8)                     dac_write_index <= io_writedata[7:0];
+	else if(dac_std_io && io_c_write && io_address == 4'h9 && dac_cnt == 2'd2)  dac_write_index <= dac_write_index + 8'd1;
 end
 
 reg [11:0] dac_write_buffer;
 always @(posedge clk_sys) begin
-	if(~rst_n)                                dac_write_buffer <= 12'd0;
-	else if(io_c_write && io_address == 4'h9) dac_write_buffer <= { dac_write_buffer[5:0], io_writedata[5:0] };
+	if(~rst_n)                                              dac_write_buffer <= 12'd0;
+	else if(dac_std_io && io_c_write && io_address == 4'h9) dac_write_buffer <= { dac_write_buffer[5:0], io_writedata[5:0] };
 end
 
 reg [7:0] dac_reg9;
 always @(posedge clk_sys) begin
-	if(~rst_n)                                 dac_reg9 <= 8'd0;
-	else if(io_c_write && io_address == 4'h9)  dac_reg9 <= io_writedata;
+	if(~rst_n)                                               dac_reg9 <= 8'd0;
+	else if(dac_std_io && io_c_write && io_address == 4'h9)  dac_reg9 <= io_writedata;
 end
 
 //------------------------------------------------------------------------------ host io read
@@ -1362,7 +1392,7 @@ wire [7:0] host_io_read_wire =
 	(io_c_read_valid && io_address == 4'h1)                      ? host_io_read_attrib : //attrib read data
 	(io_c_read_valid && io_address == 4'h4)                      ? { 3'd0, seq_io_index } : //seq index
 	(io_c_read_valid && io_address == 4'h5)                      ? host_io_read_seq : //seq data
-	(io_c_read_valid && io_address == 4'h6)                      ? (is_et4k ? (hidac_data_rd ? hidac_ext_rd : hidac_unlocked ? hidac_cmd : dac_mask) : dac_mask) : //pel mask / hidden command register / extended register
+	(io_c_read_valid && io_address == 4'h6)                      ? (is_et4k ? (hidac_data_rd ? hidac_ext_rd : hidac_unlocked ? hidac_cmd : dac_mask) : (is_s3 && (s3_sdac_ext || hidac_unlocked)) ? hidac_cmd : dac_mask) : //pel mask / hidden command register / extended register
 	(io_c_read_valid && io_address == 4'h7)                      ? { 6'd0, dac_is_read? 2'b11 : 2'b00 } : //dac state
 	(io_c_read_valid && io_address == 4'h8)                      ? dac_write_index :
 	(io_c_read_valid && io_address == 4'h9)                      ? dac_reg9 :
@@ -2019,7 +2049,7 @@ dpram_difclk #(8,18) dac_ram
 	.clk_a          (clk_sys),
 	.address_a      (dac_is_read? dac_read_index : dac_write_index),
 	.data_a         ({ dac_write_buffer, io_writedata[5:0] }),
-	.wren_a         (io_c_write && io_address == 4'h9 && dac_cnt == 2'd2),
+	.wren_a         (dac_std_io && io_c_write && io_address == 4'h9 && dac_cnt == 2'd2),
 	.enable_a       (1'b1),
 	.q_a            (dac_read_q),
 
@@ -2032,7 +2062,7 @@ dpram_difclk #(8,18) dac_ram
 always @(posedge clk_sys) begin
 	vga_pal_d  <= { dac_write_buffer, io_writedata[5:0] };
 	vga_pal_a  <= dac_write_index;
-	vga_pal_we <= io_c_write && io_address == 4'h9 && dac_cnt == 2'd2;
+	vga_pal_we <= dac_std_io && io_c_write && io_address == 4'h9 && dac_cnt == 2'd2;
 end
 
 //------------------------------------------------------------------------------ host io read
@@ -2591,7 +2621,8 @@ end
 // dots; the delay gets 9, the next figure that keeps a pixel's three dots on the pixel
 // clock enable, 31 + 2 being a multiple of 3 again.)
 wire s3_svga_active = is_s3 && attrib_graphic_mode && (s3_cr31[3] || s3_cr58[4] || s3_cr53[4]) &&
-                      ((crtc_horizontal_display_size >= 8'd79) || (crtc_vertical_display_size >= 11'd399) || (s3_color_depth != 2'd0));
+                      (s3_cr31[3] || seq_access_chain4 || attrib_pelclock_div2 || (s3_color_depth != 2'd0)) &&
+                      ((crtc_horizontal_display_size >= 9'd79) || (crtc_vertical_display_size >= 11'd399) || (s3_color_depth != 2'd0));
 wire pel_div2_eff = s3_svga_active ? 1'b0 : attrib_pelclock_div2;
 wire [7:0] dac_dots  = fb_native24 ? 8'd9 : (seq_8dot_char ? 8'd8 : 8'd9) << ({1'b0, seq_dotclock_divided} + pel_div2_eff);   // 8, 16 (graphics), 9, 18 (text)
 // One less than the dot count above: the delay line's read is registered once more below (the RAM's
@@ -2669,13 +2700,21 @@ wire [1:0] s3_bpp_flags =
 	(s3_color_depth == 2'd3) ? 2'b11 : // 32bpp
 	                           2'b01 ; // 8bpp SVGA
 
+wire [8:0] crtc_h_vis = (crtc_horizontal_display_size <= crtc_horizontal_blanking_start) ?
+                        (crtc_horizontal_display_size + 9'd1) : (crtc_horizontal_blanking_start + 9'd1);
+wire       s3_h_div4  = is_s3 && s3_32bpp && (crtc_address_offset != 10'd0) && ({1'b0, crtc_h_vis, 1'b0} > {1'b0, crtc_address_offset});
+wire       s3_h_div2  = is_s3 && !s3_h_div4 && (crtc_address_offset != 10'd0) &&
+                        ((s3_32bpp && ({crtc_h_vis, 2'b00} > {1'b0, crtc_address_offset})) ||
+                         ((s3_color_depth == 2'd1 || s3_color_depth == 2'd2) && ({1'b0, crtc_h_vis, 1'b0} > {1'b0, crtc_address_offset})));
+wire [8:0] s3_h_vis   = s3_h_div4 ? {2'b00, crtc_h_vis[8:2]} : s3_h_div2 ? {1'b0, crtc_h_vis[8:1]} : crtc_h_vis;
+
 always @(posedge clk_sys) begin
 	vga_rd_seg     <= is_s3 ? s3_bank : (is_et4k ? {1'b0, seg_rd} : 7'd0);
 	vga_wr_seg     <= is_s3 ? s3_bank : (is_et4k ? {1'b0, seg_wr} : 7'd0);
 	vga_start_addr <= crtc_address_start;
 	// The HPS framebuffer contains active pixels only. Including overscan here
 	// makes its visible width exceed the scanline stride and wraps into the next row.
-	vga_width      <= (crtc_horizontal_display_size <= crtc_horizontal_blanking_start) ? crtc_horizontal_display_size + 1'd1 : crtc_horizontal_blanking_start + 1'd1;
+	vga_width      <= is_s3 ? s3_h_vis : crtc_h_vis;
 	vga_stride     <= crtc_address_offset;
 	vga_height     <= (crtc_vertical_display_size <= crtc_vertical_blanking_start) ? crtc_vertical_display_size + 1'd1 : crtc_vertical_blanking_start + 1'd1;
 	vga_flags      <= { vertical_doublescan,                        // vga_flags[3]   = vertical doublescan
@@ -2695,6 +2734,6 @@ end
 // native SVGA line fetcher: raster-stage signals declared above
 assign vga_lf_vsync      = vgaprep_vert_sync;
 assign vga_lf_doublescan = vertical_doublescan;
-assign vga_lf_dotdiv     = seq_dotclock_divided;
+assign vga_lf_dotdiv     = s3_h_div4 ? 2'd2 : (seq_dotclock_divided || s3_h_div2) ? 2'd1 : 2'd0;
 
 endmodule

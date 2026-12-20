@@ -100,7 +100,7 @@ wire shared_unlock = cpu_write && (cpu_addr[12:0] == 13'd0) &&
 // it the aperture it picks (240 MB) dropped every write. Above any RAM size.
 wire s3_mmio_rgn = (s3_mmio_en     && (cpu_addr[31:16] == 16'h000A)) ||
                    (s3_new_mmio_en && (cpu_addr[31:22] == (vga_lfb_base + 10'd4)));
-wire lfb_rgn = !s3_mmio_rgn && (vga_lfb_en ? (cpu_addr[31:22] == vga_lfb_base) : (cpu_addr[31:22] == 10'h03E));
+wire lfb_rgn = !s3_mmio_rgn && ((vga_lfb_en && (vga_lfb_base >= 10'h004)) ? (cpu_addr[31:22] == vga_lfb_base) : (cpu_addr[31:22] == 10'h03E));
 
 // Keep the configured guest RAM size as a real decode boundary. CMOS reports
 // the same limit, but the physical SDRAM module may be larger.
@@ -140,7 +140,7 @@ wire vf_full  = (vf_cnt == VF_DEPTH);
 wire [58:0] vf_head = vf_mem[vf_rd_ptr];
 reg fb_wr_hold;  // 1-cycle 64-bit write-combining hold before asserting fb_ddram_we
 
-wire s3_mmio_wr_fire = cpu_valid && cpu_write && s3_mmio_rgn && !mem_path_busy && (state == IDLE) && (vf_empty || s3_accel_busy) && !s3_mmio_wait;
+wire s3_mmio_wr_fire = cpu_valid && cpu_write && s3_mmio_rgn && !mem_path_busy && (state == IDLE) && vf_empty && !s3_mmio_wait;
 reg [15:0] s3_rd_addr_r;
 reg  [3:0] s3_rd_be_r;
 assign s3_mmio_req   = s3_mmio_wr_fire || (state == S3_MMIO_RD);

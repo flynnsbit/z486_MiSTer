@@ -142,7 +142,7 @@ assign busy = !fifo_empty || fifo_rd_valid || eng_busy;
 assign ddr_din = (color_depth == 2'd0) ? {8{wr_px[7:0]}} : (color_depth == 2'd3) ? {2{wr_px}} : {4{wr_px[15:0]}};
 
 wire [15:0] cpu_dw = {cpu_addr[15:2], 2'b00};
-wire is_pt_rd = cpu_req && !cpu_wr && ((cpu_is_mmio && !cpu_addr[15]) || (cpu_dw == 16'hE2E8)) && wait_active && !wait_cmd[0];
+wire is_pt_rd = cpu_req && !cpu_wr && ((cpu_is_mmio && !cpu_addr[15]) || (cpu_dw == 16'hE2E8)) && ((wait_active && !wait_cmd[0]) || wait_half_valid);
 reg        pt_rd_done;
 reg [31:0] pt_rd_acc;
 reg  [2:0] pt_rd_bytes, pt_rd_idx;
@@ -161,7 +161,8 @@ assign fifo_pop = enable && (eng_state == E_IDLE) && !fifo_rd_valid && !fifo_emp
 // CPU Read Path
 // ----------------------------------------------------------------------------
 wire  [7:0] gp_fifo_stat = (fifo_cnt >= 10'd480) ? 8'hFF : 8'h00;
-wire [15:0] gp_stat_val  = {5'd0, ~busy, busy, 1'b0, gp_fifo_stat};
+wire [15:0] gp_stat_val  = {5'd0, ~busy, busy, (wait_active && !wait_cmd[0]) || wait_half_valid, gp_fifo_stat};
+reg   [7:0] vse_46e8;
 
 reg [15:0] mf_rd_val;
 always @(*) begin
@@ -197,7 +198,8 @@ always @(posedge clk) begin
                 default: cpu_rdata <= pt_rd_acc;
             endcase
         end else case ({cpu_addr[15:2], 2'b00})
-            16'h42E8: cpu_rdata <= 32'd0;
+            16'h42E8: cpu_rdata <= {24'd0, 1'b1, 5'd0, ~busy, 1'b0};
+            16'h46E8: cpu_rdata <= {24'd0, vse_46e8};
             16'h4AE8: cpu_rdata <= {16'd0, advfunc_cntl};
             16'h8118,
             16'h9AE8: cpu_rdata <= {16'd0, gp_stat_val};
@@ -475,6 +477,7 @@ always @(posedge clk) begin
         mip_cnt        <= 12'd0;
         cur_cmd        <= 16'd0;
         advfunc_cntl   <= 16'd0;
+        vse_46e8       <= 8'h08;
         forecolor      <= 32'd0;
         backcolor      <= 32'd0;
         writemask      <= 32'hFFFF_FFFF;
@@ -484,8 +487,8 @@ always @(posedge clk) begin
         backmix        <= 16'h0007;
         clip_x1        <= 12'd0;
         clip_y1        <= 12'd0;
-        clip_x2        <= 12'hFFF;
-        clip_y2        <= 12'hFFF;
+        clip_x2        <= 12'h7FF;
+        clip_y2        <= 12'h7FF;
         pix_cntl       <= 12'd0;
         control1       <= 12'd0;
         control2       <= 12'd0;
@@ -556,9 +559,13 @@ always @(posedge clk) begin
                     case (f_dw)
                         16'h42E8: begin
                             if (f_be[1] && f_wdata[15]) begin
-                                wait_active <= 1'b0;
-                                rc_valid    <= 1'b0;
+                                wait_active     <= 1'b0;
+                                wait_half_valid <= 1'b0;
+                                rc_valid        <= 1'b0;
                             end
+                        end
+                        16'h46E8: begin
+                            if (f_be[0]) vse_46e8 <= f_wdata[7:0];
                         end
                         16'h4AE8: begin
                             if (f_be[0]) advfunc_cntl[7:0]  <= f_wdata[7:0];
@@ -645,24 +652,27 @@ always @(posedge clk) begin
                             end
                             cur_cmd <= launch_cmd;
                         end
-                        16'h9EE8: begin
-                            ssv_second <= (f_be[1:0] == 2'b11);
-                            if (cur_cmd[12]) begin
-                                line_oct    <= f_wdata[7:5];
-                                line_draw   <= f_wdata[4] && cur_cmd[0];
-                                x_rem       <= {8'd0, f_wdata[3:0]};
-                                ssv_hi_byte <= f_wdata[15:8];
-                            end else begin
-                                line_oct    <= f_wdata[15:13];
-                                line_draw   <= f_wdata[12] && cur_cmd[0];
-                                x_rem       <= {8'd0, f_wdata[11:8]};
-                                ssv_hi_byte <= f_wdata[7:0];
+                        16'h811C,
+                        16'h9EE8: begin : ssv_launch
+                            reg [7:0] ssv_b0;
+                            ssv_b0 = (f_be[1:0] == 2'b01) ? f_wdata[7:0] :
+                                     (f_be[1:0] == 2'b10) ? f_wdata[15:8] :
+                                     (cur_cmd[12] ? f_wdata[7:0] : f_wdata[15:8]);
+                            ssv_hi_byte <= cur_cmd[12] ? f_wdata[15:8] : f_wdata[7:0];
+                            if (ssv_b0[3:0] != 4'd0) begin
+                                ssv_second <= (f_be[1:0] == 2'b11);
+                                line_oct   <= ssv_b0[7:5];
+                                line_draw  <= ssv_b0[4] && cur_cmd[0];
+                                x_rem      <= {8'd0, ssv_b0[3:0] - 4'd1};
+                                dx_pos     <= curx;
+                                dy_pos     <= cury;
+                                op_kind    <= OP_LINE_V;
+                                fast_en    <= 1'b0;
+                                eng_state  <= E_STEP;
+                            end else if (f_be[1:0] == 2'b11) begin
+                                ssv_second <= 1'b0;
+                                eng_state  <= E_SSV_NEXT;
                             end
-                            dx_pos    <= curx;
-                            dy_pos    <= cury;
-                            op_kind   <= OP_LINE_V;
-                            fast_en   <= 1'b0;
-                            eng_state <= E_STEP;
                         end
                         16'hA2E8: begin
                             backcolor <= set_dual_wr(backcolor, f_wdata, f_be, color_depth, control1);
@@ -731,12 +741,11 @@ always @(posedge clk) begin
                         pt_is_mono <= 1'b0;
                         case (color_depth)
                             2'd0: begin
-                                pt_bit_total <= (wait_cmd[10:9] == 2'd0) ? 6'd1 :
-                                                (wait_cmd[10:9] == 2'd2) ? 6'd4 : {3'd0, pt_wlen};
+                                pt_bit_total <= (wait_cmd[10:9] == 2'd0) ? 6'd1 : {3'd0, pt_wlen};
                                 eng_state    <= E_PT_UNPACK;
                             end
                             2'd1, 2'd2: begin
-                                pt_bit_total <= (wait_cmd[10:9] == 2'd2 && pt_wlen == 3'd4) ? 6'd2 : 6'd1;
+                                pt_bit_total <= (wait_cmd[10:9] != 2'd0 && pt_wlen == 3'd4) ? 6'd2 : 6'd1;
                                 eng_state    <= E_PT_UNPACK;
                             end
                             default: begin
@@ -783,15 +792,9 @@ always @(posedge clk) begin
                                 bres_e      <= err_term;
                                 bres_axstp  <= desty;
                                 bres_diastp <= destx;
-                                if (launch_cmd[3]) begin
-                                    if (map_cnt != 12'd0) begin
-                                        x_rem     <= map_cnt - {11'd0, launch_cmd[2]};
-                                        op_kind   <= OP_LINE_V;
-                                        eng_state <= E_STEP;
-                                    end
-                                end else begin
-                                    x_rem     <= (map_cnt != 12'd0 && launch_cmd[2]) ? (map_cnt - 12'd1) : map_cnt;
-                                    op_kind   <= OP_LINE_B;
+                                if (!(launch_cmd[2] && map_cnt == 12'd0)) begin
+                                    x_rem     <= map_cnt - {11'd0, launch_cmd[2]};
+                                    op_kind   <= launch_cmd[3] ? OP_LINE_V : OP_LINE_B;
                                     eng_state <= E_STEP;
                                 end
                             end
@@ -799,14 +802,15 @@ always @(posedge clk) begin
 
                         3'd2: begin // Rectangle Fill
                             if (!launch_cmd[8]) begin
-                                wait_active <= 1'b0;
+                                wait_active     <= 1'b0;
+                                wait_half_valid <= 1'b0;
                                 dx_pos      <= curx;
                                 dx_start    <= curx;
                                 dy_pos      <= cury;
                                 dir_x       <= launch_cmd[5];
                                 dir_y       <= launch_cmd[7];
                                 line_draw   <= launch_cmd[0] && launch_cmd[4];
-                                x_rem       <= (map_cnt != 12'd0 && launch_cmd[2]) ? (map_cnt - 12'd1) : map_cnt;
+                                x_rem       <= map_cnt;
                                 y_rem       <= mip_cnt;
                                 op_kind     <= OP_RECT;
                                 fast_en     <= launch_cmd[5] && launch_cmd[0] && launch_cmd[4] &&
@@ -896,7 +900,7 @@ always @(posedge clk) begin
                     if (pt_is_mono) begin
                         if (wait_cmd[10:9] == 2'd0) begin
                             eng_state <= E_IDLE;
-                        end else if (pt_bit_idx <= 6'd16 && pt_bit_total > 6'd16) begin
+                        end else if (wait_cmd[10:9] == 2'd1 && pt_bit_idx <= 6'd16 && pt_bit_total > 6'd16) begin
                             pt_bit_idx <= 6'd16;
                             pt_newline <= 1'b0;
                         end else begin
@@ -909,7 +913,9 @@ always @(posedge clk) begin
                     dx_pos <= wait_x;
                     dy_pos <= wait_y;
                     if (pt_is_mono) begin
-                        bidx_swap  = (!wait_cmd[12] && pt_len >= 3'd2) ?
+                        bidx_swap  = (!wait_cmd[12] && wait_cmd[10:9] == 2'd2 && pt_len == 3'd4) ?
+                                     {pt_bit_idx[5], ~pt_bit_idx[4:3], (3'd7 - pt_bit_idx[2:0])} :
+                                     (!wait_cmd[12] && wait_cmd[10:9] != 2'd0 && pt_len >= 3'd2) ?
                                      {pt_bit_idx[5:4], ~pt_bit_idx[3], (3'd7 - pt_bit_idx[2:0])} :
                                      {pt_bit_idx[5:3], (3'd7 - pt_bit_idx[2:0])};
                         pt_cur_bit <= pt_word[bidx_swap[4:0]];
@@ -1130,12 +1136,12 @@ always @(posedge clk) begin
                             eng_state <= E_STEP;
                         end else if (y_rem != 12'd0) begin
                             y_rem     <= y_rem - 12'd1;
-                            x_rem     <= (map_cnt != 12'd0 && cur_cmd[2]) ? (map_cnt - 12'd1) : map_cnt;
+                            x_rem     <= map_cnt;
                             dx_pos    <= dx_start;
                             dy_pos    <= dir_y ? (dy_pos + 12'd1) : (dy_pos - 12'd1);
                             eng_state <= E_STEP;
                         end else begin
-                            curx      <= dir_x ? (dx_pos + 12'd1) : (dx_pos - 12'd1);
+                            curx      <= dx_start;
                             cury      <= dir_y ? (dy_pos + 12'd1) : (dy_pos - 12'd1);
                             fast_en   <= 1'b0;
                             eng_state <= E_IDLE;
@@ -1213,6 +1219,7 @@ always @(posedge clk) begin
                         end else begin
                             curx      <= nxt_dx;
                             cury      <= nxt_dy;
+                            err_term  <= (bres_e >= 14'sd0) ? (bres_e + bres_diastp) : (bres_e + bres_axstp);
                             eng_state <= E_IDLE;
                         end
                     end
@@ -1275,17 +1282,17 @@ always @(posedge clk) begin
             end
 
             E_PT_RD: begin
-                if (!wait_active || pt_rd_rowend || pt_rd_idx >= pt_rd_bytes) begin
-                    pt_rd_done <= 1'b1;
-                    eng_state  <= E_IDLE;
-                end else if (color_depth == 2'd3 && pt_rd_bytes == 3'd2 && wait_half_valid) begin
+                if (color_depth == 2'd3 && pt_rd_bytes == 3'd2 && wait_half_valid) begin
                     pt_rd_acc       <= {16'd0, wait_half_data};
                     wait_half_valid <= 1'b0;
                     pt_rd_done      <= 1'b1;
                     eng_state       <= E_IDLE;
+                end else if (!wait_active || pt_rd_rowend || pt_rd_idx >= pt_rd_bytes) begin
+                    pt_rd_done <= 1'b1;
+                    eng_state  <= E_IDLE;
                 end else if (rc_valid && rc_tag == shared_baddr[21:3]) begin : pt_rd_hit
                     reg [31:0] spx;
-                    spx = extract_pixel(rc_data, shared_baddr[2:0], color_depth) & dmask;
+                    spx = extract_pixel(rc_data, shared_baddr[2:0], color_depth) & dmask & readmask;
                     case (color_depth)
                         2'd0: begin
                             case (pt_rd_idx[1:0])
@@ -1352,13 +1359,17 @@ always @(posedge clk) begin
             end
 
             E_SSV_NEXT: begin
-                line_oct  <= ssv_hi_byte[7:5];
-                line_draw <= ssv_hi_byte[4] && cur_cmd[0];
-                x_rem     <= {8'd0, ssv_hi_byte[3:0]};
-                dx_pos    <= curx;
-                dy_pos    <= cury;
-                op_kind   <= OP_LINE_V;
-                eng_state <= E_STEP;
+                if (ssv_hi_byte[3:0] != 4'd0) begin
+                    line_oct  <= ssv_hi_byte[7:5];
+                    line_draw <= ssv_hi_byte[4] && cur_cmd[0];
+                    x_rem     <= {8'd0, ssv_hi_byte[3:0] - 4'd1};
+                    dx_pos    <= curx;
+                    dy_pos    <= cury;
+                    op_kind   <= OP_LINE_V;
+                    eng_state <= E_STEP;
+                end else begin
+                    eng_state <= E_IDLE;
+                end
             end
 
             default: eng_state <= E_IDLE;

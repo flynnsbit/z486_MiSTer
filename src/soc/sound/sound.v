@@ -35,6 +35,7 @@ module sound
 	output            irq_5,
 	output            irq_7,
 	output            irq_10,
+	input             irq_mpu,
 
 	input       [3:0] address,
 	input             read,
@@ -151,7 +152,7 @@ sound_dsp sound_dsp_inst
 	.sample_value_r    (dsp_value_r)
 );
 
-wire   irq    = irq8 | irq16;
+wire   irq    = irq8 | irq16 | irq_mpu;
 assign irq_5  = irq & irq_5_en;
 assign irq_7  = irq & irq_7_en;
 assign irq_10 = irq & irq_10_en;
@@ -460,7 +461,7 @@ always @(posedge clk) begin
 		8'h47: if (!sbp) mixer_val <= {bass_r,   4'b0000};
 		8'h80: if (!sbp) mixer_val <= {4'b1111, irq_10_en, irq_7_en, irq_5_en, 1'b0}; // IRQ 10, 7, 5
 		8'h81: if (!sbp) mixer_val <= {1'b0, 1'b0, dma_16_en, 1'b0, 1'b0, 1'b0, 1'b1, 1'b0}; // DMA 5 (16-bit), DMA 1 (8-bit)
-		8'h82: if (!sbp) mixer_val <= {4'b0010, 1'b0, 1'b0, irq16, irq8}; // bits [7:4] = 1h (v4.04), 2h (v4.05), 8h (v4.12)
+		8'h82: if (!sbp) mixer_val <= {4'b0010, 1'b0, irq_mpu, irq16, irq8}; // bits [7:4] = 1h (v4.04), 2h (v4.05), 8h (v4.12)
 	endcase
 end
 

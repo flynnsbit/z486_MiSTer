@@ -381,6 +381,9 @@ wire        irq_0, irq_1, irq_2, irq_3, irq_4,
 			irq_6, 
 			irq_7 /* verilator public */, 
 			irq_8, irq_9, irq_10, irq_12, irq_14, irq_15;
+assign      irq_3 = 1'b0;
+assign      irq_4 = 1'b0;
+assign      irq_9 = 1'b0;
 
 // z486 CPU bus signals (ready/valid)
 wire [31:2] cpu_addr;
@@ -563,6 +566,7 @@ wire  [2:0] s3_width_sel;
 wire  [1:0] s3_color_depth;
 wire        s3_32bpp_w;
 wire        s3_hgc_en_w;
+wire        s3_hgc_x11_w;
 wire [10:0] s3_hgc_orgx, s3_hgc_orgy;
 wire  [5:0] s3_hgc_posx, s3_hgc_posy;
 wire [11:0] s3_hgc_startaddr;
@@ -1275,8 +1279,9 @@ wire [28:0] boot_ddram_addr    = boot_in_custom_rom
 // native-output line fetcher (read bursts) share it. main_memory has priority;
 // the fetcher takes the bus only when main_memory has nothing in flight and
 // holds it for a whole burst, during which main_memory sees busy.
-wire        lf_ce, lf_nd, lf_vsync, lf_doublescan, lf_dotdiv, lf_rep2;
-assign video_dotdiv = lf_dotdiv;
+wire        lf_ce, lf_nd, lf_vsync, lf_doublescan, lf_rep2;
+wire  [1:0] lf_dotdiv;
+assign video_dotdiv = |lf_dotdiv;
 assign video_doublescan = lf_doublescan;
 wire  [7:0] lf_pixel;
 wire [23:0] lf_rgb;
@@ -1311,6 +1316,7 @@ svga_linebuf svga_linebuf
 	.stride_words   (video_stride),
 	.width_words    (video_width),
 	.hgc_en         (s3_hgc_en_w),
+	.hgc_x11        (s3_hgc_x11_w),
 	.hgc_orgx       (s3_hgc_orgx),
 	.hgc_orgy       (s3_hgc_orgy),
 	.hgc_posx       (s3_hgc_posx),
@@ -1704,7 +1710,8 @@ sound #(
 
 	.irq_5             (irq_5),
 	.irq_7             (irq_7),
-	.irq_10            (irq_10)
+	.irq_10            (irq_10),
+	.irq_mpu           (mpu_ack_pending)
 );
 
 // MiSTer uses a normal streaming VGA source, so use the original ao486 vga.v
@@ -1766,6 +1773,7 @@ vga #(
 	.s3_color_depth    (s3_color_depth),
 	.s3_32bpp          (s3_32bpp_w),
 	.s3_hgc_en         (s3_hgc_en_w),
+	.s3_hgc_x11        (s3_hgc_x11_w),
 	.s3_hgc_orgx       (s3_hgc_orgx),
 	.s3_hgc_orgy       (s3_hgc_orgy),
 	.s3_hgc_posx       (s3_hgc_posx),
@@ -2064,6 +2072,7 @@ reg        mpu_tx_wr;
 wire       mpu_tx_busy;
 
 reg        mpu_ack_pending;
+reg        mpu_uart_mode;
 
 wire       mpu_fifo_full  = (mpu_fifo_count == 9'd256);
 wire       mpu_fifo_empty = (mpu_fifo_count == 9'd0);
@@ -2079,7 +2088,7 @@ wire       mpu_dequeue    = !mpu_tx_busy && !mpu_fifo_empty && !mpu_tx_wr;
 // bit 6 = 0: ready to accept command/data
 // bit 6 = 1: FIFO full
 assign mpu_readdata = iobus_address[0]
-                    ? (mpu_ack_pending ? 8'h00 : (mpu_fifo_full ? 8'hC0 : 8'h80))
+                    ? {!mpu_ack_pending, mpu_fifo_full, 6'b000000}
                     : 8'hFE;
 
 always @(posedge clk_sys) begin
@@ -2091,10 +2100,18 @@ always @(posedge clk_sys) begin
         mpu_fifo_count  <= 9'd0;
         mpu_tx_data     <= 8'd0;
         mpu_ack_pending <= 1'b0;
+        mpu_uart_mode   <= 1'b0;
     end else begin
-        // Port 331h: MPU command. Return generic ACK 0xFE on port 330h.
+        // Port 331h: MPU command. Reset (0xFF) exits UART mode and ACKs; in UART mode other commands are ignored.
         if (mpu_cmd_write) begin
-            mpu_ack_pending <= 1'b1;
+            if (iobus_writedata_byte == 8'hFF) begin
+                mpu_uart_mode   <= 1'b0;
+                mpu_ack_pending <= 1'b1;
+            end else if (!mpu_uart_mode) begin
+                mpu_ack_pending <= 1'b1;
+                if (iobus_writedata_byte == 8'h3F)
+                    mpu_uart_mode <= 1'b1;
+            end
         end
 
         // Port 330h read consumes ACK.

@@ -99,7 +99,7 @@ wire [7:0] io_readdata_next =
     (io_read_valid && io_address[2:0] == 3'd4)? {    // Status register (0x64)
         status_keyboardparityerror,  // Bit 7: Parity error
         status_timeout,              // Bit 6: Timeout error
-        ~(mouse_fifo_empty),         // Bit 5: Mouse output buffer full
+        status_mousebufferfull,      // Bit 5: Mouse output buffer full (must match 0x60 data mux!)
         1'b1,                        // Bit 4: Keyboard inhibit (always 1)
         status_lastcommand,          // Bit 3: Last write was command (1) or data (0)
         status_system,               // Bit 2: System flag
@@ -398,7 +398,7 @@ reg status_inputbufferfull;
 always @(posedge clk) begin
     if(rst_n == 1'b0)                                       status_inputbufferfull <= 1'b0;
     else if(write_to_keyb || write_to_mouse)                status_inputbufferfull <= 1'b1;
-    else if(input_write_done && status_outputbufferfull)    status_inputbufferfull <= 1'b0;
+    else if(ps2_kb_write_done || ps2_mouse_write_done)      status_inputbufferfull <= 1'b0;
 end
 
 // Track when write to device is complete
