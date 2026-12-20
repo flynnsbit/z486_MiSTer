@@ -550,8 +550,8 @@ wire        vga_write_dword;      // chain-4 dword in one cycle
 wire [31:0] vga_writedata_dword;
 wire        vga_dword_write_ok;
 wire  [2:0] vga_memmode;
-wire  [5:0] video_wr_seg;
-wire  [5:0] video_rd_seg;
+wire  [6:0] video_wr_seg;
+wire  [6:0] video_rd_seg;
 wire        video_chain4;
 wire  [3:0] video_map_mask;
 wire  [1:0] video_read_plane;

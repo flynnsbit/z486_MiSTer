@@ -45,8 +45,8 @@ module main_memory #(
     output reg [31:0] vga_writedata_dword,
     input             vga_dword_write_ok,
 
-    input      [5:0]  vga_wr_seg,
-    input      [5:0]  vga_rd_seg,
+    input      [6:0]  vga_wr_seg,
+    input      [6:0]  vga_rd_seg,
     input             vga_fb_en,
     input             vga_lfb_en,
     input      [9:0]  vga_lfb_base,
@@ -289,34 +289,41 @@ always @(posedge clk) begin
             fb_shared <= 1'b0;
             vga_busy  <= 1'b1;
             if (launch_is_lfb || vga_fb_en) begin
-                state <= FB_WRITE;
-                fb_linear <= launch_is_lfb;
-                if (launch_is_lfb || vga_chain4) begin
-                    a0 = packed_fb_ddram_addr(launch_is_lfb, launch_addr22, vga_wr_seg);
-                    b0 = launch_addr22[2] ? {launch_be4, 4'b0} : {4'b0, launch_be4};
-                    d0 = launch_addr22[2] ? {launch_data32, 32'b0} : {32'b0, launch_data32};
-                    fb_ddram_addr <= a0;
-                    fb_ddram_be   <= b0;
-                    fb_ddram_din  <= d0;
-                    // Hold 1 cycle to combine with next queued packed write if another write is waiting
-                    fb_wr_hold    <= (launch_from_vf && (vf_cnt >= 4'd2)) ||
-                                     (launch_from_vf && vga_post_req);
+                if (!launch_is_lfb && vga_wr_seg[6]) begin
+                    // Bank >= 64 (>= 4 MB VRAM): drop out-of-range write cleanly (no wrap onto 2 MB!)
+                    state       <= IDLE;
+                    vga_wr_done <= 1'b1;
+                    vga_busy    <= 1'b0;
                 end else begin
-                    blane = launch_be4[0] ? 2'd0 : launch_be4[1] ? 2'd1 : launch_be4[2] ? 2'd2 : 2'd3;
-                    hi_dw = launch_be4[1] | launch_be4[3];
-                    fb_ddram_addr <= (32'h3F80_0000 | {8'b0, vga_wr_seg, launch_addr22[15:2], blane, 2'b00}) >> 3;
-                    fb_ddram_be   <= hi_dw ? {vga_map_mask, 4'b0} : {4'b0, vga_map_mask};
-                    fb_wr_hold    <= 1'b0;
-                    if (vga_write_mode == 2'd1) begin
-                        fb_ddram_din <= hi_dw ? {vga_data, 32'b0} : {32'b0, vga_data};
-                    end else if (launch_be4[0]) begin
-                        fb_ddram_din <= hi_dw ? {{4{launch_data32[7:0]}}, 32'b0} : {32'b0, {4{launch_data32[7:0]}}};
-                    end else if (launch_be4[1]) begin
-                        fb_ddram_din <= hi_dw ? {{4{launch_data32[15:8]}}, 32'b0} : {32'b0, {4{launch_data32[15:8]}}};
-                    end else if (launch_be4[2]) begin
-                        fb_ddram_din <= hi_dw ? {{4{launch_data32[23:16]}}, 32'b0} : {32'b0, {4{launch_data32[23:16]}}};
+                    state <= FB_WRITE;
+                    fb_linear <= launch_is_lfb;
+                    if (launch_is_lfb || vga_chain4) begin
+                        a0 = packed_fb_ddram_addr(launch_is_lfb, launch_addr22, vga_wr_seg[5:0]);
+                        b0 = launch_addr22[2] ? {launch_be4, 4'b0} : {4'b0, launch_be4};
+                        d0 = launch_addr22[2] ? {launch_data32, 32'b0} : {32'b0, launch_data32};
+                        fb_ddram_addr <= a0;
+                        fb_ddram_be   <= b0;
+                        fb_ddram_din  <= d0;
+                        // Hold 1 cycle to combine with next queued packed write if another write is waiting
+                        fb_wr_hold    <= (launch_from_vf && (vf_cnt >= 4'd2)) ||
+                                         (launch_from_vf && vga_post_req);
                     end else begin
-                        fb_ddram_din <= hi_dw ? {{4{launch_data32[31:24]}}, 32'b0} : {32'b0, {4{launch_data32[31:24]}}};
+                        blane = launch_be4[0] ? 2'd0 : launch_be4[1] ? 2'd1 : launch_be4[2] ? 2'd2 : 2'd3;
+                        hi_dw = launch_be4[1] | launch_be4[3];
+                        fb_ddram_addr <= (32'h3F80_0000 | {8'b0, vga_wr_seg[5:0], launch_addr22[15:2], blane, 2'b00}) >> 3;
+                        fb_ddram_be   <= hi_dw ? {vga_map_mask, 4'b0} : {4'b0, vga_map_mask};
+                        fb_wr_hold    <= 1'b0;
+                        if (vga_write_mode == 2'd1) begin
+                            fb_ddram_din <= hi_dw ? {vga_data, 32'b0} : {32'b0, vga_data};
+                        end else if (launch_be4[0]) begin
+                            fb_ddram_din <= hi_dw ? {{4{launch_data32[7:0]}}, 32'b0} : {32'b0, {4{launch_data32[7:0]}}};
+                        end else if (launch_be4[1]) begin
+                            fb_ddram_din <= hi_dw ? {{4{launch_data32[15:8]}}, 32'b0} : {32'b0, {4{launch_data32[15:8]}}};
+                        end else if (launch_be4[2]) begin
+                            fb_ddram_din <= hi_dw ? {{4{launch_data32[23:16]}}, 32'b0} : {32'b0, {4{launch_data32[23:16]}}};
+                        end else begin
+                            fb_ddram_din <= hi_dw ? {{4{launch_data32[31:24]}}, 32'b0} : {32'b0, {4{launch_data32[31:24]}}};
+                        end
                     end
                 end
             end else begin
@@ -414,14 +421,21 @@ always @(posedge clk) begin
                     vga_busy <= 1;
                     fb_linear <= 0;
                     if (vga_fb_en) begin
-                        // SVGA: read back from the DDR3 framebuffer (banked by vga_rd_seg)
-                        state <= FB_READ;
-                        if (vga_chain4) begin
-                            fb_ddram_addr <= framebuffer_byte_address(vga_rd_seg) >> 3;
-                            fb_read_high_dword <= cpu_addr[2];
+                        if (vga_rd_seg[6]) begin
+                            // Bank >= 64 (>= 4 MB VRAM): return 0xFF (unpopulated DRAM, matches real S3)
+                            vga_dout <= 32'hFFFF_FFFF;
+                            vga_dout_ready <= 1;
+                            vga_busy <= 0;
                         end else begin
-                            fb_ddram_addr <= framebuffer_byte_address(vga_rd_seg) >> 3;
-                            fb_read_high_dword <= cpu_be[1] | cpu_be[3];
+                            // SVGA: read back from the DDR3 framebuffer (banked by vga_rd_seg)
+                            state <= FB_READ;
+                            if (vga_chain4) begin
+                                fb_ddram_addr <= framebuffer_byte_address(vga_rd_seg[5:0]) >> 3;
+                                fb_read_high_dword <= cpu_addr[2];
+                            end else begin
+                                fb_ddram_addr <= framebuffer_byte_address(vga_rd_seg[5:0]) >> 3;
+                                fb_read_high_dword <= cpu_be[1] | cpu_be[3];
+                            end
                         end
                     end else begin
                         vga_address[16:2] <= cpu_addr[16:2];
@@ -447,11 +461,11 @@ always @(posedge clk) begin
             FB_WRITE:
                 if (fb_wr_hold) begin
                     fb_wr_hold <= 1'b0;
-                    if (!vf_empty && (vf_head[58] || (vga_fb_en && vga_chain4))) begin
+                    if (!vf_empty && (vf_head[58] || (vga_fb_en && vga_chain4 && !vga_wr_seg[6]))) begin
                         reg [28:0] a1;
                         reg  [7:0] b1;
                         reg [63:0] d1;
-                        a1 = packed_fb_ddram_addr(vf_head[58], vf_head[57:36], vga_wr_seg);
+                        a1 = packed_fb_ddram_addr(vf_head[58], vf_head[57:36], vga_wr_seg[5:0]);
                         if (a1 == fb_ddram_addr) begin
                             b1 = vf_head[38] ? {vf_head[35:32], 4'b0} : {4'b0, vf_head[35:32]};
                             d1 = vf_head[38] ? {vf_head[31:0], 32'b0} : {32'b0, vf_head[31:0]};

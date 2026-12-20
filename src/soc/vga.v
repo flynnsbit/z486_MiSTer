@@ -238,8 +238,8 @@ module vga #(
 	output     [23:0]   s3_hgc_back,
 
 	output reg [19:0]   vga_start_addr,
-	output reg  [5:0]   vga_wr_seg,
-	output reg  [5:0]   vga_rd_seg,
+	output reg  [6:0]   vga_wr_seg,
+	output reg  [6:0]   vga_rd_seg,
 	output reg  [8:0]   vga_width,
 	output reg  [8:0]   vga_stride,
 	output reg [10:0]   vga_height,
@@ -650,7 +650,7 @@ reg [11:0] s3_hgc_start_r;
 reg  [5:0] s3_hgc_posx_r, s3_hgc_posy_r;
 reg [23:0] s3_hgc_fore_r, s3_hgc_back_r;
 reg  [1:0] s3_hgc_fpos, s3_hgc_bpos;
-reg [5:0] s3_bank;
+reg [6:0] s3_bank;
 (* ramstyle = "MLAB, no_rw_check" *) reg [7:0] s3_cr_ram [0:63]; // CR30..CR6F general scratch storage
 
 always @(posedge clk_sys) begin
@@ -681,13 +681,14 @@ always @(posedge clk_sys) begin
 		s3_cr5d  <= 8'h00;
 		s3_cr5e  <= 8'h00;
 		s3_cr67  <= 8'h00;
-		s3_bank  <= 6'd0;
+		s3_bank  <= 7'd0;
 	end else if(is_s3 && crtc_io_write) begin
 		if(crtc_io_index == 7'h38) s3_lock1 <= io_writedata;
 		else if(crtc_io_index == 7'h39) s3_lock2 <= io_writedata;
 		else if(crtc_io_index >= 7'h30 && crtc_io_index <= 7'h6F) begin
-			// Allow CR31..CR3F when s3_u1, CR40..CR6F when s3_u2 (CR30 is read-only ID!)
+			// Allow CR31..CR3F when s3_u1, CR40..CR6F when s3_u2 (CR6A allowed under s3_u1 or s3_u2; CR30 read-only ID!)
 			if((crtc_io_index >= 7'h31 && crtc_io_index <= 7'h3F && s3_u1) ||
+			   (crtc_io_index == 7'h6A && (s3_u1 || s3_u2)) ||
 			   (crtc_io_index >= 7'h40 && crtc_io_index <= 7'h6F && s3_u2)) begin
 				s3_cr_ram[crtc_io_index - 7'h30] <= io_writedata;
 				case(crtc_io_index)
@@ -732,7 +733,7 @@ always @(posedge clk_sys) begin
 					7'h5d: s3_cr5d <= io_writedata;
 					7'h5e: s3_cr5e <= io_writedata;
 					7'h67: s3_cr67 <= io_writedata;
-					7'h6a: s3_bank <= io_writedata[5:0];
+					7'h6a: s3_bank <= io_writedata[6:0];
 					default: ;
 				endcase
 			end
@@ -750,11 +751,11 @@ assign s3_new_mmio_en   = is_s3 && s3_cr53[3];
 assign s3_width_sel     = { s3_cr50[7:6], s3_cr50[0] };
 assign s3_color_depth   = (s3_cr67[7:4] == 4'h3) ? 2'd1 :
                           (s3_cr67[7:4] == 4'h5 || s3_cr50[5:4] == 2'd1) ? 2'd2 :
-                          (s3_cr67[7:4] == 4'hD || s3_cr50[5:4] == 2'd2 || s3_cr50[5:4] == 2'd3) ? 2'd3 :
+                          (s3_cr67[7:4] == 4'h7 || s3_cr67[7:4] == 4'hD || s3_cr50[5:4] == 2'd2 || s3_cr50[5:4] == 2'd3) ? 2'd3 :
                           2'd0;
 assign s3_32bpp         = is_s3 && (s3_color_depth == 2'd3);
 assign s3_hgc_en        = is_s3 && s3_cr45[0];
-assign s3_hgc_orgx      = s3_hgc_orgx_r;
+assign s3_hgc_orgx      = (s3_color_depth == 2'd3 && s3_cr45[2]) ? {1'b0, s3_hgc_orgx_r[10:1]} : s3_hgc_orgx_r;
 assign s3_hgc_orgy      = s3_hgc_orgy_r;
 assign s3_hgc_posx      = s3_hgc_posx_r;
 assign s3_hgc_posy      = s3_hgc_posy_r;
@@ -916,7 +917,7 @@ always @(*) begin
 		7'h5e: host_io_read_crtc = is_s3 ? s3_cr5e : 8'h00;
 		7'h67: host_io_read_crtc = is_s3 ? s3_cr67 : 8'h00;
 		7'h69: host_io_read_crtc = is_s3 ? {4'd0, crtc_address_start[19:16]} : 8'h00;
-		7'h6a: host_io_read_crtc = is_s3 ? {2'd0, s3_bank} : 8'h00;
+		7'h6a: host_io_read_crtc = is_s3 ? {1'b0, s3_bank} : 8'h00;
 		default: host_io_read_crtc = (is_s3 && crtc_io_index >= 7'h30 && crtc_io_index <= 7'h6F) ? s3_cr_ram_q : 8'h00;
 	endcase
 end
@@ -2669,8 +2670,8 @@ wire [1:0] s3_bpp_flags =
 	                           2'b01 ; // 8bpp SVGA
 
 always @(posedge clk_sys) begin
-	vga_rd_seg     <= is_s3 ? s3_bank : (is_et4k ? seg_rd : 6'd0);
-	vga_wr_seg     <= is_s3 ? s3_bank : (is_et4k ? seg_wr : 6'd0);
+	vga_rd_seg     <= is_s3 ? s3_bank : (is_et4k ? {1'b0, seg_rd} : 7'd0);
+	vga_wr_seg     <= is_s3 ? s3_bank : (is_et4k ? {1'b0, seg_wr} : 7'd0);
 	vga_start_addr <= crtc_address_start;
 	// The HPS framebuffer contains active pixels only. Including overscan here
 	// makes its visible width exceed the scanline stride and wraps into the next row.

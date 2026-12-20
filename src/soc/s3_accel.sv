@@ -848,7 +848,9 @@ always @(posedge clk) begin
                     dx_pos <= wait_x;
                     dy_pos <= wait_y;
                     if (pt_is_mono) begin
-                        bidx_swap  = {pt_bit_idx[5:3], (3'd7 - pt_bit_idx[2:0])};
+                        bidx_swap  = (!wait_cmd[12] && pt_len >= 3'd2) ?
+                                     {pt_bit_idx[5:4], ~pt_bit_idx[3], (3'd7 - pt_bit_idx[2:0])} :
+                                     {pt_bit_idx[5:3], (3'd7 - pt_bit_idx[2:0])};
                         pt_cur_bit <= pt_word[bidx_swap[4:0]];
                         pt_cur_src <= 32'd0;
                     end else begin
@@ -959,11 +961,7 @@ always @(posedge clk) begin
                     reg [31:0] spx;
                     spx = extract_pixel(rc_data, shared_baddr[2:0], color_depth);
                     if (mix_sel == 2'd3) begin
-                        if (op_kind == OP_PAT)
-                            next_mix = ((spx & readmask & dmask) == (readmask & dmask)) ? foremix : backmix;
-                        else
-                            next_mix = (spx == (forecolor & dmask)) ? foremix :
-                                       (spx == (backcolor & dmask)) ? backmix : 16'h0067;
+                        next_mix = ((spx & readmask & dmask) != 32'd0) ? foremix : backmix;
                     end else begin
                         next_mix = foremix;
                     end
