@@ -6,7 +6,7 @@ Run unmodified **eXoWin3x** Windows 3.1 game `.zip` archives directly on MiSTer 
 > **Fork Lineage & Repositories**
 > - **FPGA Core (this repo):** [flynnsbit/z486_MiSTer](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-win3x-s3accel) — forked from [janisc/z486_MiSTer](https://github.com/janisc/z486_MiSTer) (`native-vga` Release 20 @ `e264c28`), upstream [nand2mario/z486_MiSTer](https://github.com/nand2mario/z486_MiSTer).
 > - **CPU Submodule (`src/z486`):** [flynnsbit/z486](https://github.com/flynnsbit/z486/tree/exodos-s3-mmio) (`exodos-s3-mmio` @ `6ca7fd1`), forked from [nand2mario/z486](https://github.com/nand2mario/z486).
-> - **Direct-`.zip` MiSTer Main Binary (`MiSTer_exowin3x`):** [flynnsbit/Main_MiSTer](https://github.com/flynnsbit/Main_MiSTer/tree/exowin3x-zip-loader) (`exowin3x-zip-loader` @ `b678fab`), forked from [MiSTer-devel/Main_MiSTer](https://github.com/MiSTer-devel/Main_MiSTer).
+> - **Direct-`.zip` MiSTer Main Binary (`MiSTer_exowin3x`):** [flynnsbit/Main_MiSTer](https://github.com/flynnsbit/Main_MiSTer/tree/exowin3x-zip-loader) (`exowin3x-zip-loader` @ `f4e10b0`), forked from [MiSTer-devel/Main_MiSTer](https://github.com/MiSTer-devel/Main_MiSTer).
 > - **Sibling branches in `flynnsbit/z486_MiSTer`:**
 >   - [`exodos-sb16-gus`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-sb16-gus) — Coexisting eXoDOS SB16 (`220/I7/D1/H5`) + Gravis UltraSound (`240/D3/I5`) for DOS packs.
 >   - [`exodos-s3-vbios`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-s3-vbios) — Adds OSD Video Card + VGA BIOS ROM selector on top of `exodos-sb16-gus`.
