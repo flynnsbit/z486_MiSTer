@@ -153,7 +153,7 @@ wire is_stat_rd = (cpu_addr[15:1] == 15'h4D74) || (cpu_addr[15:1] == 15'h408C) |
                   (cpu_addr[15:1] == 15'h2174) || (cpu_addr[15:1] == 15'h40F6);
 wire rd_needs_drain = cpu_req && !cpu_wr && !is_stat_rd &&
                       ((!fifo_empty || fifo_rd_valid || eng_busy) || (is_pt_rd && !pt_rd_done));
-assign cpu_wait = enable && ((cpu_req && cpu_wr && fifo_high) || rd_needs_drain);
+assign cpu_wait = enable && fifo_high;
 
 assign fifo_pop = enable && (eng_state == E_IDLE) && !fifo_rd_valid && !fifo_empty;
 
@@ -731,7 +731,7 @@ always @(posedge clk) begin
                     if (mix_sel == 2'd2) begin
                         pt_is_mono <= 1'b1;
                         case (wait_cmd[10:9])
-                            2'd0:    pt_bit_total <= 6'd8;
+                            2'd0:    pt_bit_total <= (pt_wlen == 3'd4) ? 6'd32 : (pt_wlen == 3'd2) ? 6'd16 : 6'd8;
                             2'd1,
                             2'd2:    pt_bit_total <= (pt_wlen == 3'd4) ? 6'd32 : 6'd16;
                             default: pt_bit_total <= 6'd32;
@@ -741,7 +741,7 @@ always @(posedge clk) begin
                         pt_is_mono <= 1'b0;
                         case (color_depth)
                             2'd0: begin
-                                pt_bit_total <= (wait_cmd[10:9] == 2'd0) ? 6'd1 : {3'd0, pt_wlen};
+                                pt_bit_total <= {3'd0, pt_wlen};
                                 eng_state    <= E_PT_UNPACK;
                             end
                             2'd1, 2'd2: begin
@@ -899,7 +899,18 @@ always @(posedge clk) begin
                 end else if (pt_newline) begin
                     if (pt_is_mono) begin
                         if (wait_cmd[10:9] == 2'd0) begin
-                            eng_state <= E_IDLE;
+                            if (pt_bit_idx <= 6'd8 && pt_bit_total > 6'd8) begin
+                                pt_bit_idx <= 6'd8;
+                                pt_newline <= 1'b0;
+                            end else if (pt_bit_idx <= 6'd16 && pt_bit_total > 6'd16) begin
+                                pt_bit_idx <= 6'd16;
+                                pt_newline <= 1'b0;
+                            end else if (pt_bit_idx <= 6'd24 && pt_bit_total > 6'd24) begin
+                                pt_bit_idx <= 6'd24;
+                                pt_newline <= 1'b0;
+                            end else begin
+                                eng_state <= E_IDLE;
+                            end
                         end else if (wait_cmd[10:9] == 2'd1 && pt_bit_idx <= 6'd16 && pt_bit_total > 6'd16) begin
                             pt_bit_idx <= 6'd16;
                             pt_newline <= 1'b0;
@@ -907,7 +918,17 @@ always @(posedge clk) begin
                             eng_state <= E_IDLE;
                         end
                     end else begin
-                        eng_state <= E_IDLE;
+                        if (wait_cmd[10:9] == 2'd0 && color_depth == 2'd0 && pt_bit_idx < pt_bit_total) begin
+                            pt_newline <= 1'b0;
+                        end else if (wait_cmd[10:9] == 2'd1 && color_depth == 2'd0 && pt_bit_idx <= 6'd2 && pt_bit_total > 6'd2) begin
+                            pt_bit_idx <= 6'd2;
+                            pt_newline <= 1'b0;
+                        end else if (wait_cmd[10:9] == 2'd1 && (color_depth == 2'd1 || color_depth == 2'd2) && pt_bit_idx <= 6'd1 && pt_bit_total > 6'd1) begin
+                            pt_bit_idx <= 6'd1;
+                            pt_newline <= 1'b0;
+                        end else begin
+                            eng_state <= E_IDLE;
+                        end
                     end
                 end else begin
                     dx_pos <= wait_x;

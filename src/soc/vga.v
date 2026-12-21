@@ -292,7 +292,7 @@ wire io_c_write = io_write & io_c_cs;
 wire io_d_read  = io_read  & io_d_cs;
 wire io_d_write = io_write & io_d_cs;
 
-assign vga_chain4    = seq_access_chain4 || (is_s3 && s3_cr31[3]);
+assign vga_chain4    = seq_access_chain4 || (is_s3 && (s3_cr31[3] || (|s3_bank) || (|s3_color_depth)));
 assign vga_map_mask  = seq_map_write_enable;
 assign vga_read_plane = graph_read_map_select;
 assign vga_write_mode = graph_write_mode;
@@ -687,9 +687,9 @@ always @(posedge clk_sys) begin
 		if(crtc_io_index == 7'h38) s3_lock1 <= io_writedata;
 		else if(crtc_io_index == 7'h39) s3_lock2 <= io_writedata;
 		else if(crtc_io_index >= 7'h30 && crtc_io_index <= 7'h6F) begin
-			// Allow CR31..CR3F when s3_u1, CR40..CR6F when s3_u2 (CR6A allowed under s3_u1 or s3_u2; CR30 read-only ID!)
+			// Allow CR31..CR3F when s3_u1, CR40..CR6F when s3_u2 (CR6A unconditionally unlocked; CR30 read-only ID!)
 			if((crtc_io_index >= 7'h31 && crtc_io_index <= 7'h3F && s3_u1) ||
-			   (crtc_io_index == 7'h6A && (s3_u1 || s3_u2)) ||
+			   (crtc_io_index == 7'h6A) ||
 			   (crtc_io_index >= 7'h40 && crtc_io_index <= 7'h6F && s3_u2)) begin
 				s3_cr_ram[crtc_io_index - 7'h30] <= io_writedata;
 				case(crtc_io_index)

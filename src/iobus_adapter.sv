@@ -133,11 +133,11 @@ wire [15:0] base_port = {cpu_addr, 2'b00};
 wire ide_data_port = ((base_port == 16'h01F0) || (base_port == 16'h0170)) && cpu_be[0];
 wire s3_accel_port = s3_accel_en && (|base_port[15:14]) && (base_port[9:2] == 8'hBA);
 
-// VGA/ET4000 I/O registers (0x3B0-0x3DF) must wait until posted VGA/SVGA writes drain.
+// VGA/ET4000 I/O registers (0x3B0-0x3DF) and S3 8514/A I/O ports must wait until posted VGA/SVGA writes drain.
 wire vga_io_port = (base_port[15:4] == 12'h03B) ||
                    (base_port[15:4] == 12'h03C) ||
                    (base_port[15:4] == 12'h03D);
-wire vga_io_hold = vga_io_port && vga_wr_pending;
+wire vga_io_hold = (vga_io_port || s3_accel_port) && vga_wr_pending;
 
 // The next peripheral address, exposed so the system can register its device
 // selects on the same edge that loads io_address.

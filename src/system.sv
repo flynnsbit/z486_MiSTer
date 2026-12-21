@@ -787,8 +787,10 @@ assign mm_valid      = boot_done ? avm_valid         : sd_avm_write;
 assign mm_write      = boot_done ? avm_write         : 1'b1;
 
 // SVGA framebuffer: enable + DDR3 write port (from main_memory, muxed onto ddram below).
-// fb_en = ET4000 linear hi-depth (8/16/24/32bpp), i.e. ~PELWIDTH & depth>0.
-wire        vga_fb_en = ~video_flags[2] && |video_flags[1:0];
+// fb_en = ET4000/S3 linear hi-depth (8/16/24/32bpp), plus S3 non-zero banked 0xA0000
+// graphics window (used by S3VSND.DRV VRAM sizing probe before SVGA mode is active).
+wire        vga_fb_en = (~video_flags[2] && |video_flags[1:0]) ||
+                        (is_s3_card && (vga_memmode[2:1] == 2'b10) && |video_wr_seg);
 wire [28:0] fb_ddram_addr;
 wire [63:0] fb_ddram_din;
 wire  [7:0] fb_ddram_be;
@@ -1450,7 +1452,7 @@ end else begin : g_no_gus
 			.cpu_rdata        (s3_cpu_rdata),
 			.cpu_rvalid       (s3_cpu_rvalid),
 			.busy             (s3_accel_busy),
-			.start_ok         (~lf_owner & ~mm_active),
+			.start_ok         (~lf_owner & ~mm_active & ~ddram_busy),
 			.ddr_active       (gus_active),
 			.ddr_addr         (gus_ddram_addr),
 			.ddr_din          (gus_ddram_din),
