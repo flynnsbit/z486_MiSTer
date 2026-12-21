@@ -88,6 +88,9 @@ reg [31:0] vga_dout;
 reg vga_accepted;
 reg fb_read_high_dword;
 reg fb_linear;              // FB access through the linear aperture (packed dwords)
+reg        lfb_rc_valid;    // 1-entry 64-bit QWORD cache for sequential LFB reads (2x faster)
+reg [28:0] lfb_rc_addr;
+reg [63:0] lfb_rc_data;
 reg shared_enabled;
 reg fb_shared;
 reg [7:0] shared_read_left;
@@ -260,6 +263,9 @@ always @(posedge clk) begin
         fb_ddram_be <= 0;
         fb_read_high_dword <= 0;
         fb_linear <= 0;
+        lfb_rc_valid <= 0;
+        lfb_rc_addr <= 0;
+        lfb_rc_data <= 0;
         fb_wr_hold <= 0;
         vf_rd_ptr <= 0;
         vf_wr_ptr <= 0;
@@ -276,6 +282,8 @@ always @(posedge clk) begin
         vga_dout_ready <= 0;
         vga_wr_done <= 0;
         vga_accepted <= 0;
+        if (s3_accel_busy || launch_valid)
+            lfb_rc_valid <= 1'b0;
 
         if (launch_valid) begin
             reg [28:0] a0;
@@ -409,14 +417,22 @@ always @(posedge clk) begin
                     vga_busy <= 1;
                     vga_bcnt <= cpu_burstcount[2:0];
                     state <= UNMAPPED_READ;
-                end else if (cpu_valid && lfb_rgn && !cpu_write && !s3_accel_busy) begin
+                end else if (cpu_valid && lfb_rgn && !cpu_write && !s3_accel_busy && !vga_accepted) begin
+                    reg [28:0] lfb_qaddr;
+                    lfb_qaddr = (32'h3F80_0000 | {10'b0, cpu_addr[21:0]}) >> 3;
                     vga_accepted <= 1;
-                    vga_busy <= 1;
                     fb_linear <= 1;
-                    fb_ddram_addr <= (32'h3F80_0000 | {10'b0, cpu_addr[21:0]}) >> 3;
-                    state <= FB_READ;
-                    fb_read_high_dword <= cpu_addr[2];
-                end else if (cpu_valid && vga_rgn && !cpu_write && (!vga_fb_en || !s3_accel_busy)) begin
+                    if (lfb_rc_valid && (lfb_rc_addr == lfb_qaddr)) begin
+                        vga_dout <= cpu_addr[2] ? lfb_rc_data[63:32] : lfb_rc_data[31:0];
+                        vga_dout_ready <= 1;
+                        vga_busy <= 0;
+                    end else begin
+                        vga_busy <= 1;
+                        fb_ddram_addr <= lfb_qaddr;
+                        state <= FB_READ;
+                        fb_read_high_dword <= cpu_addr[2];
+                    end
+                end else if (cpu_valid && vga_rgn && !cpu_write && (!vga_fb_en || !s3_accel_busy) && !vga_accepted) begin
                     vga_accepted <= 1;
                     vga_busy <= 1;
                     fb_linear <= 0;
@@ -505,6 +521,11 @@ always @(posedge clk) begin
                         // CPU dword = high/low half of the 64-bit DDR3 word it addressed
                         vga_dout <= fb_read_high_dword ?
                                       fb_ddram_dout[63:32] : fb_ddram_dout[31:0];
+                        if (fb_linear && !fb_shared) begin
+                            lfb_rc_valid <= 1'b1;
+                            lfb_rc_addr  <= fb_ddram_addr;
+                            lfb_rc_data  <= fb_ddram_dout;
+                        end
                     end
                     vga_dout_ready <= 1;
                     if (fb_shared && shared_read_left > 1) begin

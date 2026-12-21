@@ -470,6 +470,7 @@ wire [28:0] gus_ddram_addr;
 wire        gus_ddram_rd, gus_ddram_we;
 wire [63:0] gus_ddram_din;
 wire  [7:0] gus_ddram_be;
+wire  [7:0] gus_ddram_burstcnt;
 
 reg         uart1_cs;
 reg         uart2_cs;
@@ -1292,6 +1293,7 @@ wire [28:0] lf_ddram_addr;
 wire        lf_ddram_rd;
 wire  [7:0] lf_ddram_burstcnt;
 wire        lf_owner;
+wire        lf_req_pending;
 reg         mm_rd_pending;   // main_memory read accepted, data not yet returned
 wire        mm_busy_in = ddram_busy | lf_owner | gus_active;
 wire        mm_active  = fb_ddram_we | fb_ddram_rd | mm_rd_pending;
@@ -1337,12 +1339,13 @@ svga_linebuf svga_linebuf
 	// wait for main_memory only before taking the bus; once the fetcher owns it,
 	// main_memory holds its request (masked below) until the burst is done
 	.ddr_busy       (ddram_busy | ((mm_active | gus_active) & ~lf_owner)),
-	.owner          (lf_owner)
+	.owner          (lf_owner),
+	.req_pending    (lf_req_pending)
 );
 
 // Three masters: the line fetcher wins while it owns the port (it only takes it when nothing is in
-// flight), then the GUS sample memory for the length of one beat, then main_memory.
-assign ddram_burstcnt       = boot_done ? (lf_owner ? lf_ddram_burstcnt : gus_active ? 8'd1           : fb_ddram_burstcnt) : 8'd1;
+// flight), then the GUS sample memory / S3 accelerator, then main_memory.
+assign ddram_burstcnt       = boot_done ? (lf_owner ? lf_ddram_burstcnt : gus_active ? gus_ddram_burstcnt : fb_ddram_burstcnt) : 8'd1;
 assign ddram_addr           = boot_done ? (lf_owner ? lf_ddram_addr     : gus_active ? gus_ddram_addr : fb_ddram_addr)     : boot_ddram_addr;
 assign ddram_rd             = boot_done ? (lf_owner ? lf_ddram_rd       : gus_active ? gus_ddram_rd   : fb_ddram_rd)       : ddram_rd_r;
 assign ddram_din            = boot_done ? (gus_active ? gus_ddram_din : fb_ddram_din) : 64'd0;
@@ -1414,6 +1417,7 @@ generate if (ENABLE_GUS) begin : g_gus
 		.ddr_dout       (ddram_dout),
 		.ddr_dout_ready (ddram_dout_ready & ~lf_owner)
 	);
+	assign gus_ddram_burstcnt = 8'd1;
 	assign s3_cpu_wait    = 1'b0;
 	assign s3_cpu_rdata   = 32'd0;
 	assign s3_cpu_rvalid  = 1'b0;
@@ -1453,10 +1457,12 @@ end else begin : g_no_gus
 			.cpu_rvalid       (s3_cpu_rvalid),
 			.busy             (s3_accel_busy),
 			.start_ok         (~lf_owner & ~mm_active & ~ddram_busy),
+			.yield_req        (lf_req_pending),
 			.ddr_active       (gus_active),
 			.ddr_addr         (gus_ddram_addr),
 			.ddr_din          (gus_ddram_din),
 			.ddr_be           (gus_ddram_be),
+			.ddr_burstcnt     (gus_ddram_burstcnt),
 			.ddr_we           (gus_ddram_we),
 			.ddr_rd           (gus_ddram_rd),
 			.ddr_dout         (ddram_dout),
@@ -1464,12 +1470,13 @@ end else begin : g_no_gus
 			.ddr_busy         (ddram_busy | lf_owner)
 		);
 	end else begin : g_no_s3_accel
-		assign gus_active     = 1'b0;
-		assign gus_ddram_addr = 29'd0;
-		assign gus_ddram_rd   = 1'b0;
-		assign gus_ddram_we   = 1'b0;
-		assign gus_ddram_din  = 64'd0;
-		assign gus_ddram_be   = 8'd0;
+		assign gus_active         = 1'b0;
+		assign gus_ddram_addr     = 29'd0;
+		assign gus_ddram_rd       = 1'b0;
+		assign gus_ddram_we       = 1'b0;
+		assign gus_ddram_din      = 64'd0;
+		assign gus_ddram_be       = 8'd0;
+		assign gus_ddram_burstcnt = 8'd1;
 		assign s3_cpu_wait    = 1'b0;
 		assign s3_cpu_rdata   = 32'd0;
 		assign s3_cpu_rvalid  = 1'b0;

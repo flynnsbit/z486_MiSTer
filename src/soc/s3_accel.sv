@@ -2,8 +2,17 @@
 // Implements classic 8514/A I/O ports (0x42E8..0xFEE8) + S3 MMIO (0xA0000..0xAFFFF,
 // packed 0x8100..0x814E, PIX_TRANS 0x0000..0x7FFF / 0xE2E8) directly against the
 // HPS DDR3 SVGA framebuffer (base 0x3F80_0000).
+//
+// 64-bit Wide / Burst Fast Paths (matching real Vision864/Trio64 64-bit DRAM):
+//   - OP_RECT:        streaming 64-bit QWORD fills (1 QWORD/clock)
+//   - OP_PAT:         cached 8x8 pattern QWORD streaming (1 QWORD/clock, 8 reads/rect)
+//   - OP_BLIT:        Avalon-MM 64-beat burst read into M10K row buffer + barrel-shifted
+//                     64-bit QWORD streaming writes (supports overlapping R->L & B->T)
+//   - OP_PT Mono:     8-pixel/beat 64-bit color expansion (opaque & transparent)
+//   - OP_PT Color:    64-bit QWORD write-combining across consecutive PIX_TRANS writes
+//   - Cooperative yield_req pauses streaming immediately when svga_linebuf needs DDR3.
 
-(* altera_attribute = "-name OPTIMIZATION_TECHNIQUE AREA; -name QII_AUTO_PACKED_REGISTERS NORMAL" *)
+(* altera_attribute = "-name OPTIMIZATION_TECHNIQUE BALANCED; -name QII_AUTO_PACKED_REGISTERS AUTO" *)
 module s3_accel #(
     parameter [28:0] FB_BASE_WORDS = 29'h07F0_0000 // byte address 0x3F80_0000 >> 3
 ) (
@@ -29,10 +38,12 @@ module s3_accel #(
 
     // DDR3 master interface (shared arbiter slot)
     input  wire        start_ok,
+    input  wire        yield_req,        // svga_linebuf wants DDR3: yield on next beat
     output wire        ddr_active,
-    output reg  [28:0] ddr_addr,
-    output wire [63:0] ddr_din,
+    output wire [28:0] ddr_addr,
+    output reg  [63:0] ddr_din,
     output reg   [7:0] ddr_be,
+    output reg   [7:0] ddr_burstcnt,
     output reg         ddr_we,
     output reg         ddr_rd,
     input  wire [63:0] ddr_dout,
@@ -56,7 +67,6 @@ wire fifo_empty = (fifo_cnt == 0);
 wire fifo_high  = (fifo_cnt >= 10'd496);
 
 reg [52:0] fifo_rd_q;
-reg        fifo_rd_valid;
 wire       fifo_pop;
 wire       fifo_push = enable && cpu_req && cpu_wr && !fifo_high;
 
@@ -72,7 +82,6 @@ always @(posedge clk) begin
         fifo_wr_ptr   <= 0;
         fifo_rd_ptr   <= 0;
         fifo_cnt      <= 0;
-        fifo_rd_valid <= 1'b0;
     end else begin
         if (fifo_push) fifo_wr_ptr <= fifo_wr_ptr + 1'd1;
         if (fifo_pop)  fifo_rd_ptr <= fifo_rd_ptr + 1'd1;
@@ -81,8 +90,22 @@ always @(posedge clk) begin
             2'b01: fifo_cnt <= fifo_cnt - 1'd1;
             default: ;
         endcase
-        fifo_rd_valid <= fifo_pop;
     end
+end
+
+// ----------------------------------------------------------------------------
+// 512 x 64-bit Scanline / Pattern Row Buffer (4 M10K BRAMs, 0 ALMs)
+// Holds up to 4096 bytes (full S3 scanline at 8/16/32bpp) for burst OP_BLIT
+// and cached 8x8 pattern rows (slots 0..31) for OP_PAT.
+// ----------------------------------------------------------------------------
+(* ramstyle = "M10K, no_rw_check" *) reg [63:0] blit_buf [0:511];
+wire       bbuf_we_w = (eng_state == E_BLIT_RD_W) && ddr_dout_ready;
+reg  [8:0] bbuf_raddr;
+reg [63:0] bbuf_rq;
+
+always @(posedge clk) begin
+    if (bbuf_we_w) blit_buf[b_ridx] <= ddr_dout;
+    bbuf_rq <= blit_buf[bbuf_raddr];
 end
 
 // ----------------------------------------------------------------------------
@@ -120,26 +143,36 @@ reg        wait_half_valid;
 reg [15:0] wait_half_data;
 
 // Active drawing engine state
-localparam [3:0]
-    E_IDLE      = 4'd0,
-    E_DECODE    = 4'd1,
-    E_STEP      = 4'd2,
-    E_RD_SRC    = 4'd3,
-    E_RD_SRC_W  = 4'd4,
-    E_RD_DST    = 4'd5,
-    E_RD_DST_W  = 4'd6,
-    E_WR_DST    = 4'd7,
-    E_NEXT      = 4'd8,
-    E_PT_UNPACK = 4'd9,
-    E_SSV_NEXT  = 4'd10,
-    E_PT_RD     = 4'd11,
-    E_PT_RD_W   = 4'd12,
-    E_POLY_EDGE = 4'd13;
+localparam [4:0]
+    E_IDLE          = 5'd0,
+    E_DECODE        = 5'd1,
+    E_STEP          = 5'd2,
+    E_RD_SRC        = 5'd3,
+    E_RD_SRC_W      = 5'd4,
+    E_RD_DST        = 5'd5,
+    E_RD_DST_W      = 5'd6,
+    E_WR_DST        = 5'd7,
+    E_NEXT          = 5'd8,
+    E_PT_UNPACK     = 5'd9,
+    E_SSV_NEXT      = 5'd10,
+    E_PT_RD         = 5'd11,
+    E_PT_RD_W       = 5'd12,
+    E_POLY_EDGE     = 5'd13,
+    // 64-bit QWORD / Burst Fast Paths (compact shared states)
+    E_FAST_ROW      = 5'd14, // OP_RECT / OP_PAT row clip & address setup
+    E_FAST_FILL     = 5'd15, // OP_RECT / OP_PAT / OP_BLIT streaming 1 QWORD/clock write
+    E_BLIT_ROW0     = 5'd16, // OP_BLIT clip + source burst range
+    E_BLIT_ROW1     = 5'd17, // OP_BLIT dest write range + barrel-shift offset
+    E_BLIT_RD       = 5'd18, // OP_BLIT & OP_PAT burst read issue (1..64 beats)
+    E_BLIT_RD_W     = 5'd19, // OP_BLIT & OP_PAT burst read capture into blit_buf
+    E_BLIT_PRIME    = 5'd20, // Prime b_lo/rc_data/bbuf_rq from blit_buf
+    E_PT_FAST       = 5'd21; // Unified OP_PT fast engine (64-bit mono expand + color write-combine)
 
-reg [3:0] eng_state;
-wire eng_busy = (eng_state != E_IDLE);
-assign busy = !fifo_empty || fifo_rd_valid || eng_busy;
-assign ddr_din = (color_depth == 2'd0) ? {8{wr_px[7:0]}} : (color_depth == 2'd3) ? {2{wr_px}} : {4{wr_px[15:0]}};
+reg [4:0] eng_state;
+reg       wb_valid;      // 1 when color PIX_TRANS write-combining buffer holds unflushed data
+reg       wb_ret_decode; // after E_WB_FLUSH, return to E_DECODE instead of E_IDLE
+wire eng_busy = (eng_state != E_IDLE) || wb_valid;
+assign busy = !fifo_empty || eng_busy;
 
 wire [15:0] cpu_dw = {cpu_addr[15:2], 2'b00};
 wire is_pt_rd = cpu_req && !cpu_wr && ((cpu_is_mmio && !cpu_addr[15]) || (cpu_dw == 16'hE2E8)) && ((wait_active && !wait_cmd[0]) || wait_half_valid);
@@ -152,10 +185,13 @@ reg        pt_rd_rowend;
 wire is_stat_rd = (cpu_addr[15:1] == 15'h4D74) || (cpu_addr[15:1] == 15'h408C) ||
                   (cpu_addr[15:1] == 15'h2174) || (cpu_addr[15:1] == 15'h40F6);
 wire rd_needs_drain = cpu_req && !cpu_wr && !is_stat_rd &&
-                      ((!fifo_empty || fifo_rd_valid || eng_busy) || (is_pt_rd && !pt_rd_done));
+                      ((!fifo_empty || eng_busy) || (is_pt_rd && !pt_rd_done));
 assign cpu_wait = enable && fifo_high;
 
-assign fifo_pop = enable && (eng_state == E_IDLE) && !fifo_rd_valid && !fifo_empty;
+// Pop next FIFO entry immediately when E_IDLE -> E_DECODE (0-bubble BRAM read),
+// unless flushing wb_valid on idle/yield.
+wire wb_idle_flush = wb_valid && (fifo_empty || yield_req);
+assign fifo_pop = enable && (eng_state == E_IDLE) && !fifo_empty && !wb_idle_flush;
 
 // ----------------------------------------------------------------------------
 // CPU Read Path
@@ -217,36 +253,46 @@ always @(posedge clk) begin
 end
 
 // ----------------------------------------------------------------------------
-// Screen Pitch & Byte Address Calculator (0 DSPs: shift-add for S3 pitches)
-// screen_width_sel = {CR50[7:6], CR50[0]}:
-//   000=1024, 001=1152, 010=640, 100=800, 110=1280, 111=1600
+// Screen Pitch / 32 & Byte Address Calculator (uses 1 of 50 spare Cyclone V DSP blocks, saves ~90 ALMs!)
+// Every S3 pitch (640,800,1024,1152,1280,1600) is a multiple of 32 pixels -> low 5 pixel bits depend
+// ONLY on addr_x_in[4:0], decoupling shared_baddr[4:0] completely from the DSP multiplier!
 // ----------------------------------------------------------------------------
-function automatic [23:0] calc_byte_addr(
-    input [11:0] x,
-    input [11:0] y,
-    input  [2:0] wsel,
-    input  [1:0] depth
-);
-    reg [23:0] row_pix;
-    reg [23:0] pix;
-    begin
-        case (wsel)
-            3'b010:  row_pix = {3'b0, y, 9'd0} + {5'b0, y, 7'd0};                      // 640
-            3'b100:  row_pix = {3'b0, y, 9'd0} + {4'b0, y, 8'd0} + {7'b0, y, 5'd0};    // 800
-            3'b000:  row_pix = {2'b0, y, 10'd0};                                       // 1024
-            3'b001:  row_pix = {2'b0, y, 10'd0} + {5'b0, y, 7'd0};                     // 1152
-            3'b110:  row_pix = {2'b0, y, 10'd0} + {4'b0, y, 8'd0};                     // 1280
-            3'b111:  row_pix = {2'b0, y, 10'd0} + {3'b0, y, 9'd0} + {6'b0, y, 6'd0};   // 1600
-            default: row_pix = {2'b0, y, 10'd0};
-        endcase
-        pix = row_pix + {12'd0, x};
-        case (depth)
-            2'd0:    calc_byte_addr = pix;
-            2'd1,
-            2'd2:    calc_byte_addr = {pix[22:0], 1'b0};
-            default: calc_byte_addr = {pix[21:0], 2'b00};
-        endcase
-    end
+reg [5:0] screen_pitch_div32;
+always @(*) begin
+    case (screen_width_sel)
+        3'b010:  screen_pitch_div32 = 6'd20; // 640 / 32
+        3'b100:  screen_pitch_div32 = 6'd25; // 800 / 32
+        3'b000:  screen_pitch_div32 = 6'd32; // 1024 / 32
+        3'b001:  screen_pitch_div32 = 6'd36; // 1152 / 32
+        3'b110:  screen_pitch_div32 = 6'd40; // 1280 / 32
+        3'b111:  screen_pitch_div32 = 6'd50; // 1600 / 32
+        default: screen_pitch_div32 = 6'd32;
+    endcase
+end
+
+function automatic [63:0] rep_px64(input [31:0] px, input [1:0] depth);
+    case (depth)
+        2'd0:    rep_px64 = {8{px[7:0]}};
+        2'd3:    rep_px64 = {2{px}};
+        default: rep_px64 = {4{px[15:0]}};
+    endcase
+endfunction
+
+function automatic [7:0] rev8(input [7:0] b);
+    rev8 = {b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]};
+endfunction
+
+function automatic [63:0] barrel_shift64(input [63:0] hi, input [63:0] lo, input [2:0] sh);
+    case (sh)
+        3'd0: barrel_shift64 = lo;
+        3'd1: barrel_shift64 = {hi[7:0],  lo[63:8]};
+        3'd2: barrel_shift64 = {hi[15:0], lo[63:16]};
+        3'd3: barrel_shift64 = {hi[23:0], lo[63:24]};
+        3'd4: barrel_shift64 = {hi[31:0], lo[63:32]};
+        3'd5: barrel_shift64 = {hi[39:0], lo[63:40]};
+        3'd6: barrel_shift64 = {hi[47:0], lo[63:48]};
+        3'd7: barrel_shift64 = {hi[55:0], lo[63:56]};
+    endcase
 endfunction
 
 function automatic [31:0] extract_pixel(input [63:0] qw, input [2:0] boff, input [1:0] depth);
@@ -310,7 +356,7 @@ function automatic [31:0] depth_mask(input [1:0] depth);
 endfunction
 
 // ----------------------------------------------------------------------------
-// 64-bit Single-QWORD Read Cache (speeds up BitBLTs & Patterns up to 8x)
+// 64-bit Single-QWORD Read Cache (for fallback pixel-by-pixel ROPs / E_PT_RD)
 // ----------------------------------------------------------------------------
 reg        rc_valid;
 reg [18:0] rc_tag;
@@ -353,17 +399,65 @@ reg [31:0] pt_cur_src;
 reg        pt_cur_bit;
 reg        pt_newline;
 
-wire        addr_is_src  = (eng_state == E_RD_SRC) || (eng_state == E_RD_SRC_W);
-wire        addr_is_ptrd = (eng_state == E_PT_RD)  || (eng_state == E_PT_RD_W);
-wire [11:0] addr_x_in    = addr_is_ptrd ? wait_x :
-                           addr_is_src  ? ((op_kind == OP_PAT) ? (sx_start + {9'd0, dx_pos[2:0]}) : sx) : dx_pos;
-wire [11:0] addr_y_in    = addr_is_ptrd ? wait_y :
-                           addr_is_src  ? ((op_kind == OP_PAT) ? (sy       + {9'd0, dy_pos[2:0]}) : sy) : dy_pos;
-wire [23:0] shared_baddr = calc_byte_addr(addr_x_in, addr_y_in, screen_width_sel, color_depth);
+// Shared 64-bit Fast Engine Registers (b_hi shares rc_data; PT Color stages directly in ddr_din/ddr_be/ddr_qaddr)
+reg [18:0] ddr_qaddr;      // 19-bit QWORD offset in 4 MB VRAM (ddr_addr = FB_BASE_WORDS | ddr_qaddr)
+assign ddr_addr = FB_BASE_WORDS | {10'd0, ddr_qaddr};
+reg [18:0] fq_cur;         // next QWORD offset in 4 MB VRAM
+reg  [9:0] fq_rem;         // remaining QWORDs to write on current row
+reg  [7:0] fq_be0, fq_be1; // first/last QWORD byte masks
+reg        fq_first;
+reg [63:0] b_lo;           // BLIT barrel-shift low QWORD (high QWORD reuses rc_data)
+reg  [8:0] b_ridx;         // blit_buf read pointer
+reg  [9:0] b_rd_rem;       // remaining QWORDs to burst-read
+reg  [7:0] b_burst_rem;    // remaining beats in active DDR3 read burst
+reg  [2:0] b_shift;        // (src_b0[2:0] - dst_b0[2:0]) & 7
+reg        b_src_lt_dst;
+reg  [1:0] b_prime;
+reg  [7:0] pat_cached;     // 1 bit per row 0..7 of 8x8 pattern
+reg [11:0] span_cx0, span_cx1, span_sx0;
+reg        pt_wr_pend;     // pending 1-beat DDR write inside E_PT_MONO_FAST / E_PT_COLOR_FAST
+
+// Single shared calc_byte_addr input mux (0 extra pitch calculators!)
+reg [11:0] addr_x_in, addr_y_in;
+always @(*) begin
+    case (eng_state)
+        E_PT_RD, E_PT_RD_W, E_PT_FAST: begin
+            addr_x_in = wait_x;
+            addr_y_in = wait_y;
+        end
+        E_RD_SRC, E_RD_SRC_W: begin
+            addr_x_in = (op_kind == OP_PAT) ? (sx_start + {9'd0, dx_pos[2:0]}) : sx;
+            addr_y_in = (op_kind == OP_PAT) ? (sy       + {9'd0, dy_pos[2:0]}) : sy;
+        end
+        E_FAST_ROW: begin
+            // For OP_PAT cache miss we need pattern row addr; otherwise clipped dest span start
+            addr_x_in = (op_kind == OP_PAT && !pat_cached[dy_pos[2:0]]) ? sx_start : span_cx0;
+            addr_y_in = (op_kind == OP_PAT && !pat_cached[dy_pos[2:0]]) ? (sy + {9'd0, dy_pos[2:0]}) : dy_pos;
+        end
+        E_BLIT_ROW0: begin
+            addr_x_in = span_sx0;
+            addr_y_in = sy;
+        end
+        E_BLIT_ROW1: begin
+            addr_x_in = span_cx0;
+            addr_y_in = dy_pos;
+        end
+        default: begin
+            addr_x_in = dx_pos;
+            addr_y_in = dy_pos;
+        end
+    endcase
+end
+(* multstyle = "dsp" *) wire [17:0] shared_row_pix32 = addr_y_in * screen_pitch_div32;
+wire [18:0] shared_pix_hi  = {1'b0, shared_row_pix32} + {12'd0, addr_x_in[11:5]};
+wire [23:0] shared_pix_idx = {shared_pix_hi, addr_x_in[4:0]};
+wire [23:0] shared_baddr   = (color_depth == 2'd0) ? shared_pix_idx :
+                             (color_depth == 2'd3) ? {shared_pix_idx[21:0], 2'b00} :
+                                                     {shared_pix_idx[22:0], 1'b0};
+
 reg [23:0] cur_dst_baddr;
 reg [15:0] cur_mix;
 reg [31:0] cur_srcval;
-reg        fast_en;
 
 reg ddr_own;
 assign ddr_active = ddr_own;
@@ -382,30 +476,66 @@ wire [31:0] dmask = depth_mask(color_depth);
 wire full_wmask = ((writemask & dmask) == dmask);
 wire [1:0] mix_sel = pix_cntl[7:6];
 
-function automatic [31:0] set_dual_wr(
-    input [31:0] old_r,
-    input [31:0] val,
-    input  [3:0] be,
-    input  [1:0] depth,
-    input [11:0] c1
-);
-    begin
-        if (be == 4'b1111) begin
-            set_dual_wr = val;
-        end else begin
-            case (depth)
-                2'd0:    set_dual_wr = {24'd0, val[7:0]};
-                2'd1,
-                2'd2:    set_dual_wr = {16'd0, val[15:0]};
-                default: begin
-                    if (c1[9])      set_dual_wr = val;
-                    else if (c1[4]) set_dual_wr = {val[15:0], old_r[15:0]};
-                    else            set_dual_wr = {old_r[31:16], val[15:0]};
-                end
-            endcase
-        end
-    end
+// Fast-path eligibility predicates
+wire rop_nodst_fg = (foremix[3:0] == 4'h1) || (foremix[3:0] == 4'h2) ||
+                    (foremix[3:0] == 4'h4) || (foremix[3:0] == 4'h7);
+wire rop_nodst_bg = (backmix[3:0] == 4'h1) || (backmix[3:0] == 4'h2) ||
+                    (backmix[3:0] == 4'h4) || (backmix[3:0] == 4'h7);
+wire fg_is_noop   = (foremix[3:0] == 4'h3);
+wire bg_is_noop   = (backmix[3:0] == 4'h3);
+wire fg_src_const = (foremix[6:5] == 2'd0) || (foremix[6:5] == 2'd1);
+wire bg_src_const = (backmix[6:5] == 2'd0) || (backmix[6:5] == 2'd1);
+
+wire pt_mono_fast_ok = dir_x && line_draw && full_wmask && !control1[8] &&
+                       (mix_sel == 2'd2) &&
+                       (fg_is_noop || (rop_nodst_fg && fg_src_const)) &&
+                       (bg_is_noop || (rop_nodst_bg && bg_src_const));
+
+wire pt_color_fast_ok = dir_x && line_draw && full_wmask && !control1[8] &&
+                        (mix_sel == 2'd0) && (foremix[3:0] == 4'h7) && (foremix[6:5] == 2'd2);
+
+// Combinational M10K read address so streaming E_FAST_FILL (OP_BLIT & OP_PAT)
+// has 0-bubble stall-safe 1-QWORD/clock reads!
+wire fast_fill_adv = (eng_state == E_FAST_FILL) && ddr_own && ddr_we && !ddr_busy && (fq_rem != 10'd0) && !yield_req;
+wire fast_fill_go0 = (eng_state == E_FAST_FILL) && !ddr_own && start_ok && !yield_req;
+
+function automatic [8:0] pat_buf_slot(input [2:0] row, input [1:0] qsub, input [1:0] depth);
+    case (depth)
+        2'd0:    pat_buf_slot = {6'd0, row};
+        2'd1,
+        2'd2:    pat_buf_slot = {5'd0, row, qsub[0]};
+        default: pat_buf_slot = {4'd0, row, qsub};
+    endcase
 endfunction
+
+always @(*) begin
+    if (eng_state == E_BLIT_PRIME) begin
+        bbuf_raddr = b_ridx;
+    end else if (eng_state == E_FAST_FILL && op_kind == OP_BLIT) begin
+        bbuf_raddr = (fast_fill_adv || fast_fill_go0) ? (b_ridx + 9'd1) : b_ridx;
+    end else if (eng_state == E_FAST_FILL && op_kind == OP_PAT) begin
+        bbuf_raddr = pat_buf_slot(dy_pos[2:0], (fast_fill_adv || fast_fill_go0) ? (fq_cur[1:0] + 2'd1) : fq_cur[1:0], color_depth);
+    end else if (eng_state == E_FAST_ROW && op_kind == OP_PAT) begin
+        bbuf_raddr = pat_buf_slot(dy_pos[2:0], shared_baddr[4:3], color_depth);
+    end else begin
+        bbuf_raddr = b_ridx;
+    end
+end
+
+// Shared dual-write decode for 0xA2E8..0xB2E8 and packed MMIO 0x8120..0x8130
+// (exact Vision864/Trio64 semantics):
+// - control1[9]==1 (32-bit reg mode), 8/15/16bpp, packed MMIO 0x8120..0x8130, or
+//   32-bit writes (f_be==4'b1111): direct byte-lane write via f_be (16-bit write
+//   f_be=4'b0011 preserves upper 16 bits [31:16] instead of zeroing them!)
+// - control1[9]==0 & 32bpp & non-32-bit 0xA2E8..0xB2E8 write: alternating lo/hi
+//   16-bit halves via control1[4], auto-toggling on high byte of the 16-bit half.
+wire        dw_alt32   = (color_depth == 2'd3) && !control1[9] && (f_be != 4'b1111) && (f_dw[15:8] != 8'h81);
+wire        dw_hi_lane = (f_be[1:0] == 2'b00);
+wire  [1:0] dw_be16    = dw_hi_lane ? f_be[3:2] : f_be[1:0];
+wire [15:0] dw_val16   = dw_hi_lane ? f_wdata[31:16] : f_wdata[15:0];
+wire  [3:0] dw_be      = dw_alt32 ? (control1[4] ? {dw_be16, 2'b00} : {2'b00, dw_be16}) : f_be;
+wire [31:0] dw_val     = dw_alt32 ? {dw_val16, dw_val16} : f_wdata;
+wire        dw_tog_hi  = dw_alt32 && dw_be16[1];
 
 function automatic [11:0] oct_dx(input [2:0] oct);
     case (oct)
@@ -441,15 +571,141 @@ reg [31:0] final_px;
 reg [23:0] tmp_baddr;
 reg  [2:0] boff;
 reg  [5:0] bidx_swap;
-reg  [7:0] fast_be;
-reg  [7:0] fast_mask;
-reg [31:0] wr_px;
-reg  [3:0] chunk_px;
-reg  [3:0] q_pix, rem_px, clip_px, min_qr, n_bytes;
-reg  [3:0] chunk_m1;
-reg [11:0] clip_dx;
 reg [11:0] nxt_dx, nxt_dy;
 integer    bi;
+
+// Single shared extract_pixel across E_RD_SRC, E_RD_DST, E_PT_RD (saves 2x 64-to-32 muxes)
+wire [2:0]  rc_boff = (eng_state == E_RD_DST) ? cur_dst_baddr[2:0] : shared_baddr[2:0];
+wire [31:0] rc_px   = extract_pixel(rc_data, rc_boff, color_depth);
+
+// Single shared 64-bit barrel shifter + 15bpp mask across OP_BLIT & OP_PAT (GXcopy fast paths)
+wire [63:0] blit_sh64  = barrel_shift64(rc_data, b_lo, b_shift);
+wire [63:0] fast_raw64 = (op_kind == OP_BLIT) ? blit_sh64 : bbuf_rq;
+wire [63:0] fast_out64 = (color_depth == 2'd1) ? (fast_raw64 & 64'h7FFF_7FFF_7FFF_7FFF) : fast_raw64;
+
+// Single shared 8-pixel mono bit window (static pt_word -> eliminates 55:1 pt_word mux!)
+wire [39:0] pt_mono_sh = {8'd0, pt_word} >> pt_bit_idx[4:0];
+wire  [7:0] mono_win8  = pt_mono_sh[7:0];
+
+// Single shared 2-subtractor 8-pixel clip mask for E_PT_FAST (decoupled from DSP multiply!)
+wire pt_y_ok = !wait_y[11] && (wait_y >= clip_y1) && (wait_y <= clip_y2) && !clip_x1[11];
+wire signed [12:0] pt_sx     = {wait_x[11], wait_x};
+wire signed [12:0] pt_cx1    = {1'b0, clip_x1};
+wire signed [12:0] pt_cx2    = clip_x2[11] ? 13'sd2047 : {1'b0, clip_x2};
+wire signed [12:0] pt_diff_l = pt_cx1 - pt_sx;
+wire signed [12:0] pt_diff_r = pt_cx2 - pt_sx;
+reg  [7:0] pt_k_ok;
+always @(*) begin : gen_pt_k_ok
+    integer ki;
+    reg l_ok, r_ok;
+    for (ki = 0; ki < 8; ki = ki + 1) begin
+        l_ok = pt_diff_l[12] || ((pt_diff_l[11:3] == 9'd0) && (ki[2:0] >= pt_diff_l[2:0]));
+        r_ok = !pt_diff_r[12] && ((|pt_diff_r[11:3]) || (ki[2:0] <= pt_diff_r[2:0]));
+        pt_k_ok[ki] = pt_y_ok && l_ok && r_ok;
+    end
+end
+
+// Single shared scalar pixel evaluator across E_STEP & E_RD_SRC + shared rep_px64 across scalar & OP_RECT
+wire [15:0] ev_mix = (eng_state == E_RD_SRC)
+                     ? ((mix_sel == 2'd3 && ((rc_px & readmask & dmask) == 32'd0)) ? backmix : foremix)
+                     : ((op_kind == OP_PT && pt_is_mono) ? (pt_cur_bit ? foremix : backmix) : foremix);
+reg  [31:0] ev_src_raw;
+always @(*) begin
+    case (ev_mix[6:5])
+        2'd0:    ev_src_raw = backcolor;
+        2'd1:    ev_src_raw = forecolor;
+        2'd2:    ev_src_raw = (eng_state == E_RD_SRC) ? 32'd0 : pt_cur_src;
+        default: ev_src_raw = (eng_state == E_RD_SRC) ? rc_px : 32'd0;
+    endcase
+end
+wire [31:0] ev_src       = ev_src_raw & dmask;
+wire        ev_noop      = (ev_mix[3:0] == 4'h3);
+wire        ev_cmp_fail  = control1[8] && (control1[7] != (ev_src == (color_compare & dmask)));
+wire        ev_need_dst  = !full_wmask ||
+                           (ev_mix[3:0] != 4'h1 && ev_mix[3:0] != 4'h2 &&
+                            ev_mix[3:0] != 4'h4 && ev_mix[3:0] != 4'h7);
+wire [31:0] ev_nodst_px  = apply_mix_nodst(ev_mix[3:0], ev_src) & dmask;
+wire [31:0] dst_mix_px   = ((apply_mix(cur_mix[3:0], cur_srcval, rc_px) & writemask) | (rc_px & ~writemask)) & dmask;
+wire [31:0] rect_const_px= apply_mix_nodst(foremix[3:0], ((foremix[6:5] == 2'd0) ? backcolor : forecolor) & dmask) & dmask;
+wire [31:0] rep_in_px    = (eng_state == E_DECODE) ? rect_const_px :
+                           (eng_state == E_RD_DST) ? dst_mix_px    : ev_nodst_px;
+wire [63:0] rep_out64    = rep_px64(rep_in_px, color_depth);
+
+// Shared span byte-length / end-QWORD calculation for E_FAST_ROW & E_BLIT_ROW1
+wire [11:0] span_w_w      = span_cx1 - span_cx0;
+wire [23:0] span_bytes_m1 = (color_depth == 2'd0) ? {12'd0, span_w_w} :
+                            (color_depth == 2'd3) ? {10'd0, span_w_w, 2'b11} : {11'd0, span_w_w, 1'b1};
+wire [23:0] dst_span_b1   = shared_baddr + span_bytes_m1;
+wire [18:0] dst_span_qw0  = shared_baddr[21:3];
+wire [18:0] dst_span_qw1  = (|dst_span_b1[23:22]) ? 19'h7FFFF : dst_span_b1[21:3];
+wire  [9:0] dst_span_rem  = dst_span_qw1[9:0] - dst_span_qw0[9:0] + 10'd1;
+wire  [7:0] dst_span_be0  = 8'hFF << shared_baddr[2:0];
+wire  [7:0] dst_span_be1  = (|dst_span_b1[23:22]) ? 8'hFF : (8'hFF >> (3'd7 - dst_span_b1[2:0]));
+
+// Shared E_PT_FAST chunk / mask / lane calculation (100% independent of DSP multiply for 85 MHz timing!)
+wire  [2:0] pt_boff_w  = (color_depth == 2'd0) ? wait_x[2:0] :
+                         (color_depth == 2'd3) ? {wait_x[0], 2'b00} : {wait_x[1:0], 1'b0};
+wire  [5:0] pt_bleft_w = pt_bit_total - pt_bit_idx;
+wire  [3:0] pt_rpix_w  = (|wait_xrem[11:3]) ? 4'd8 : ({1'b0, wait_xrem[2:0]} + 4'd1);
+wire  [3:0] pt_bpix_w  = (|pt_bleft_w[5:3]) ? 4'd8 : {1'b0, pt_bleft_w[2:0]};
+wire  [3:0] pt_qpix_w  = (color_depth == 2'd0) ? (4'd8 - {1'b0, pt_boff_w}) :
+                         (color_depth == 2'd3) ? (4'd2 - {3'd0, pt_boff_w[2]}) :
+                                                 (4'd4 - {2'd0, pt_boff_w[2:1]});
+wire  [3:0] pt_min1_w  = (pt_qpix_w < pt_rpix_w) ? pt_qpix_w : pt_rpix_w;
+wire  [3:0] pt_chunk_w = (pt_min1_w < pt_bpix_w) ? pt_min1_w : pt_bpix_w;
+reg   [7:0] pt_cmask8;
+always @(*) begin
+    case (pt_chunk_w)
+        4'd1:    pt_cmask8 = 8'h01;
+        4'd2:    pt_cmask8 = 8'h03;
+        4'd3:    pt_cmask8 = 8'h07;
+        4'd4:    pt_cmask8 = 8'h0F;
+        4'd5:    pt_cmask8 = 8'h1F;
+        4'd6:    pt_cmask8 = 8'h3F;
+        4'd7:    pt_cmask8 = 8'h7F;
+        default: pt_cmask8 = 8'hFF;
+    endcase
+end
+wire  [7:0] pt_val_k   = pt_k_ok & pt_cmask8;
+wire  [7:0] pt_v_exp   = (color_depth == 2'd0) ? pt_val_k :
+                         (color_depth == 2'd3) ? {{4{pt_val_k[1]}}, {4{pt_val_k[0]}}} :
+                                                 {{2{pt_val_k[3]}}, {2{pt_val_k[2]}}, {2{pt_val_k[1]}}, {2{pt_val_k[0]}}};
+wire  [7:0] pt_b_exp   = (color_depth == 2'd0) ? mono_win8 :
+                         (color_depth == 2'd3) ? {{4{mono_win8[1]}}, {4{mono_win8[0]}}} :
+                                                 {{2{mono_win8[3]}}, {2{mono_win8[2]}}, {2{mono_win8[1]}}, {2{mono_win8[0]}}};
+wire  [7:0] pt_v_sh    = pt_v_exp << pt_boff_w;
+wire  [7:0] pt_b_sh    = pt_b_exp << pt_boff_w;
+wire  [7:0] pt_v_sh_ok = (|shared_baddr[23:22]) ? 8'd0 : pt_v_sh;
+wire [63:0] pt_bg64_w  = rep_px64(pt_cur_src, color_depth); // fg64 stored in b_lo at E_DECODE!
+
+// Shared E_PT_FAST color 15bpp mask + 4:1 byte selector
+wire [31:0] c_px32_w = (color_depth == 2'd1) ? (pt_word & 32'h7FFF_7FFF) : pt_word;
+wire  [1:0] c_bidx_w = (color_depth == 2'd0) ? pt_bit_idx[1:0] :
+                       (color_depth == 2'd3) ? 2'd0 : {pt_bit_idx[0], 1'b0};
+
+// Prebuilt 64-bit candidates for clean 4:1 factored ddr_din mux (eliminates 23:1 ddr_din mux!)
+reg [63:0] m_data_w, c_data64_w;
+reg  [7:0] m_be_w;
+always @(*) begin : gen_pt_data64
+    integer di;
+    reg [1:0] bsel;
+    for (di = 0; di < 8; di = di + 1) begin
+        m_data_w[di*8 +: 8]   = pt_b_sh[di] ? b_lo[di*8 +: 8] : pt_bg64_w[di*8 +: 8];
+        m_be_w[di]            = pt_v_sh_ok[di] && (pt_b_sh[di] ? !fg_is_noop : !bg_is_noop);
+        bsel                  = di[1:0] - pt_boff_w[1:0] + c_bidx_w;
+        c_data64_w[di*8 +: 8] = c_px32_w[{bsel, 3'b000} +: 8];
+    end
+end
+
+// Temporaries for fast span/mono/color calculations
+reg [11:0] span_base_x, span_cx0_w, span_cx1_w;
+reg [12:0] span_rx0, span_rx1;
+reg        span_empty;
+reg  [7:0] cur_be;
+reg  [7:0] c_be_next;
+reg        pt_hit_end;
+reg  [1:0] ddr_din_sel;
+reg  [7:0] ddr_din_we;
 
 `ifdef VERILATOR
 reg s3_accel_trace = 1'b0;
@@ -457,14 +713,17 @@ initial s3_accel_trace = $test$plusargs("s3_accel_trace");
 `endif
 
 always @(posedge clk) begin
+    ddr_din_sel = 2'd0;
+    ddr_din_we  = 8'd0;
     if (reset || !enable) begin
         eng_state      <= E_IDLE;
         ddr_own        <= 1'b0;
         ddr_we         <= 1'b0;
         ddr_rd         <= 1'b0;
-        ddr_addr       <= 29'd0;
-        wr_px          <= 32'd0;
+        ddr_qaddr      <= 19'd0;
+        ddr_din        <= 64'd0;
         ddr_be         <= 8'd0;
+        ddr_burstcnt   <= 8'd1;
         rc_valid       <= 1'b0;
         rc_tag         <= 19'd0;
         rc_data        <= 64'd0;
@@ -497,9 +756,19 @@ always @(posedge clk) begin
         wait_cmd       <= 16'd0;
         wait_half_valid<= 1'b0;
         ssv_second     <= 1'b0;
-        fast_en        <= 1'b0;
         pt_rd_done     <= 1'b0;
         pt_rd_acc      <= 32'd0;
+        wb_valid       <= 1'b0;
+        wb_ret_decode  <= 1'b0;
+        b_lo           <= 64'd0;
+        b_ridx         <= 9'd0;
+        pat_cached     <= 8'd0;
+        fq_cur         <= 19'd0;
+        fq_rem         <= 10'd0;
+        fq_be0         <= 8'd0;
+        fq_be1         <= 8'd0;
+        fq_first       <= 1'b0;
+        pt_wr_pend     <= 1'b0;
     end else begin
         if (rd_fired && !cpu_wr) begin
             if (pt_rd_done)
@@ -510,32 +779,47 @@ always @(posedge clk) begin
 
         case (eng_state)
             E_IDLE: begin
-                ddr_own <= 1'b0;
-                ddr_we  <= 1'b0;
-                ddr_rd  <= 1'b0;
-                if (fifo_empty && !fifo_rd_valid && !is_pt_rd)
+                ddr_we       <= 1'b0;
+                ddr_rd       <= 1'b0;
+                ddr_burstcnt <= 8'd1;
+                if (fifo_empty && !is_pt_rd)
                     rc_valid <= 1'b0;
-                if (fifo_rd_valid) begin
+                if (wb_idle_flush) begin
+                    // Flush color write-combining buffer via E_PT_FAST(pt_wr_pend)
+                    wb_ret_decode <= 1'b0;
+                    pt_wr_pend    <= 1'b1;
+                    eng_state     <= E_PT_FAST;
+                end else if (!fifo_empty) begin
+                    // fifo_pop reads fifo_mem[fifo_rd_ptr] -> fifo_rd_q valid in E_DECODE next cycle!
                     eng_state <= E_DECODE;
-                end else if (fifo_empty && is_pt_rd && !pt_rd_done) begin
-                    pt_rd_acc    <= 32'd0;
-                    pt_rd_idx    <= 3'd0;
-                    pt_rd_rowend <= 1'b0;
-                    case (cpu_be)
-                        4'b1111: begin pt_rd_bytes <= 3'd4; pt_rd_shift <= 2'd0; end
-                        4'b0011: begin pt_rd_bytes <= 3'd2; pt_rd_shift <= 2'd0; end
-                        4'b1100: begin pt_rd_bytes <= 3'd2; pt_rd_shift <= 2'd2; end
-                        4'b0001: begin pt_rd_bytes <= 3'd1; pt_rd_shift <= 2'd0; end
-                        4'b0010: begin pt_rd_bytes <= 3'd1; pt_rd_shift <= 2'd1; end
-                        4'b0100: begin pt_rd_bytes <= 3'd1; pt_rd_shift <= 2'd2; end
-                        4'b1000: begin pt_rd_bytes <= 3'd1; pt_rd_shift <= 2'd3; end
-                        default: begin pt_rd_bytes <= 3'd2; pt_rd_shift <= 2'd0; end
-                    endcase
-                    eng_state <= E_PT_RD;
+                end else begin
+                    ddr_own <= 1'b0;
+                    if (is_pt_rd && !pt_rd_done) begin
+                        pt_rd_acc    <= 32'd0;
+                        pt_rd_idx    <= 3'd0;
+                        pt_rd_rowend <= 1'b0;
+                        case (cpu_be)
+                            4'b1111: begin pt_rd_bytes <= 3'd4; pt_rd_shift <= 2'd0; end
+                            4'b0011: begin pt_rd_bytes <= 3'd2; pt_rd_shift <= 2'd0; end
+                            4'b1100: begin pt_rd_bytes <= 3'd2; pt_rd_shift <= 2'd2; end
+                            4'b0001: begin pt_rd_bytes <= 3'd1; pt_rd_shift <= 2'd0; end
+                            4'b0010: begin pt_rd_bytes <= 3'd1; pt_rd_shift <= 2'd1; end
+                            4'b0100: begin pt_rd_bytes <= 3'd1; pt_rd_shift <= 2'd2; end
+                            4'b1000: begin pt_rd_bytes <= 3'd1; pt_rd_shift <= 2'd3; end
+                            default: begin pt_rd_bytes <= 3'd2; pt_rd_shift <= 2'd0; end
+                        endcase
+                        eng_state <= E_PT_RD;
+                    end
                 end
             end
 
             E_DECODE: begin
+                if (wb_valid && !(((f_is_mmio && !f_addr[15]) || (f_dw == 16'hE2E8)) && wait_active && pt_color_fast_ok)) begin
+                    // Non-color-PIX_TRANS entry while write-combining buffer is dirty: flush wb first!
+                    wb_ret_decode <= 1'b1;
+                    pt_wr_pend    <= 1'b1;
+                    eng_state     <= E_PT_FAST;
+                end else begin : decode_entry
                 do_launch    = 1'b0;
                 launch_cmd   = cur_cmd;
                 is_pix_trans = 1'b0;
@@ -556,6 +840,7 @@ always @(posedge clk) begin
                         default: begin pt_wlen = 3'd2; pt_wval = {16'd0, f_wdata[15:0]}; end
                     endcase
                 end else begin
+                    ddr_own <= 1'b0;
                     case (f_dw)
                         16'h42E8: begin
                             if (f_be[1] && f_wdata[15]) begin
@@ -589,11 +874,6 @@ always @(posedge clk) begin
                             if (f_be[1]) begin launch_cmd[15:8] = f_wdata[15:8]; do_launch = 1'b1; end
                             cur_cmd <= launch_cmd;
                         end
-                        16'h8120: backcolor <= f_wdata;
-                        16'h8124: forecolor <= f_wdata;
-                        16'h8128: writemask     <= f_wdata;
-                        16'h812C: readmask      <= f_wdata;
-                        16'h8130: color_compare <= f_wdata;
                         16'h8134: begin
                             if (f_be[1:0] != 2'b00) backmix <= f_wdata[15:0];
                             if (f_be[3:2] != 2'b00) foremix <= f_wdata[31:16];
@@ -667,32 +947,51 @@ always @(posedge clk) begin
                                 dx_pos     <= curx;
                                 dy_pos     <= cury;
                                 op_kind    <= OP_LINE_V;
-                                fast_en    <= 1'b0;
                                 eng_state  <= E_STEP;
                             end else if (f_be[1:0] == 2'b11) begin
                                 ssv_second <= 1'b0;
                                 eng_state  <= E_SSV_NEXT;
                             end
                         end
+                        16'h8120,
                         16'hA2E8: begin
-                            backcolor <= set_dual_wr(backcolor, f_wdata, f_be, color_depth, control1);
-                            if (color_depth == 2'd3 && !control1[9] && f_be != 4'b1111) control1[4] <= ~control1[4];
+                            if (dw_be[0]) backcolor[7:0]   <= dw_val[7:0];
+                            if (dw_be[1]) backcolor[15:8]  <= dw_val[15:8];
+                            if (dw_be[2]) backcolor[23:16] <= dw_val[23:16];
+                            if (dw_be[3]) backcolor[31:24] <= dw_val[31:24];
+                            if (dw_tog_hi) control1[4] <= ~control1[4];
                         end
+                        16'h8124,
                         16'hA6E8: begin
-                            forecolor <= set_dual_wr(forecolor, f_wdata, f_be, color_depth, control1);
-                            if (color_depth == 2'd3 && !control1[9] && f_be != 4'b1111) control1[4] <= ~control1[4];
+                            if (dw_be[0]) forecolor[7:0]   <= dw_val[7:0];
+                            if (dw_be[1]) forecolor[15:8]  <= dw_val[15:8];
+                            if (dw_be[2]) forecolor[23:16] <= dw_val[23:16];
+                            if (dw_be[3]) forecolor[31:24] <= dw_val[31:24];
+                            if (dw_tog_hi) control1[4] <= ~control1[4];
                         end
+                        16'h8128,
                         16'hAAE8: begin
-                            writemask <= set_dual_wr(writemask, f_wdata, f_be, color_depth, control1);
-                            if (color_depth == 2'd3 && !control1[9] && f_be != 4'b1111) control1[4] <= ~control1[4];
+                            if (dw_be[0]) writemask[7:0]   <= dw_val[7:0];
+                            if (dw_be[1]) writemask[15:8]  <= dw_val[15:8];
+                            if (dw_be[2]) writemask[23:16] <= dw_val[23:16];
+                            if (dw_be[3]) writemask[31:24] <= dw_val[31:24];
+                            if (dw_tog_hi) control1[4] <= ~control1[4];
                         end
+                        16'h812C,
                         16'hAEE8: begin
-                            readmask <= set_dual_wr(readmask, f_wdata, f_be, color_depth, control1);
-                            if (color_depth == 2'd3 && !control1[9] && f_be != 4'b1111) control1[4] <= ~control1[4];
+                            if (dw_be[0]) readmask[7:0]   <= dw_val[7:0];
+                            if (dw_be[1]) readmask[15:8]  <= dw_val[15:8];
+                            if (dw_be[2]) readmask[23:16] <= dw_val[23:16];
+                            if (dw_be[3]) readmask[31:24] <= dw_val[31:24];
+                            if (dw_tog_hi) control1[4] <= ~control1[4];
                         end
+                        16'h8130,
                         16'hB2E8: begin
-                            color_compare <= set_dual_wr(color_compare, f_wdata, f_be, color_depth, control1);
-                            if (color_depth == 2'd3 && !control1[9] && f_be != 4'b1111) control1[4] <= ~control1[4];
+                            if (dw_be[0]) color_compare[7:0]   <= dw_val[7:0];
+                            if (dw_be[1]) color_compare[15:8]  <= dw_val[15:8];
+                            if (dw_be[2]) color_compare[23:16] <= dw_val[23:16];
+                            if (dw_be[3]) color_compare[31:24] <= dw_val[31:24];
+                            if (dw_tog_hi) control1[4] <= ~control1[4];
                         end
                         16'hB6E8: begin
                             if (f_be[0]) backmix[7:0]  <= f_wdata[7:0];
@@ -727,31 +1026,46 @@ always @(posedge clk) begin
                     pt_bit_idx   <= 6'd0;
                     pt_newline   <= 1'b0;
                     op_kind      <= OP_PT;
-                    fast_en      <= 1'b0;
+                    pt_wr_pend   <= 1'b0;
                     if (mix_sel == 2'd2) begin
                         pt_is_mono <= 1'b1;
+                        // Always canonicalize mono bit stream LSB-first (eliminates bidx_swap mux in E_PT_UNPACK too!)
+                        if (!wait_cmd[12] && wait_cmd[10:9] == 2'd2 && pt_wlen == 3'd4)
+                            pt_word <= {rev8(pt_wval[7:0]), rev8(pt_wval[15:8]), rev8(pt_wval[23:16]), rev8(pt_wval[31:24])};
+                        else if (!wait_cmd[12] && wait_cmd[10:9] != 2'd0 && pt_wlen >= 3'd2)
+                            pt_word <= {rev8(pt_wval[23:16]), rev8(pt_wval[31:24]), rev8(pt_wval[7:0]), rev8(pt_wval[15:8])};
+                        else
+                            pt_word <= {rev8(pt_wval[31:24]), rev8(pt_wval[23:16]), rev8(pt_wval[15:8]), rev8(pt_wval[7:0])};
                         case (wait_cmd[10:9])
                             2'd0:    pt_bit_total <= (pt_wlen == 3'd4) ? 6'd32 : (pt_wlen == 3'd2) ? 6'd16 : 6'd8;
                             2'd1,
                             2'd2:    pt_bit_total <= (pt_wlen == 3'd4) ? 6'd32 : 6'd16;
                             default: pt_bit_total <= 6'd32;
                         endcase
-                        eng_state <= E_PT_UNPACK;
+                        if (pt_mono_fast_ok) begin
+                            // Store replicated fg64 in b_lo (reuses rep_out64!) and bg32 in pt_cur_src
+                            b_lo       <= rep_out64;
+                            pt_cur_src <= apply_mix_nodst(backmix[3:0], ((backmix[6:5] == 2'd0) ? backcolor : forecolor) & dmask) & dmask;
+                            rc_valid   <= 1'b0;
+                            eng_state  <= E_PT_FAST;
+                        end else begin
+                            eng_state <= E_PT_UNPACK;
+                        end
                     end else begin
                         pt_is_mono <= 1'b0;
                         case (color_depth)
                             2'd0: begin
                                 pt_bit_total <= {3'd0, pt_wlen};
-                                eng_state    <= E_PT_UNPACK;
+                                eng_state    <= pt_color_fast_ok ? E_PT_FAST : E_PT_UNPACK;
                             end
                             2'd1, 2'd2: begin
                                 pt_bit_total <= (wait_cmd[10:9] != 2'd0 && pt_wlen == 3'd4) ? 6'd2 : 6'd1;
-                                eng_state    <= E_PT_UNPACK;
+                                eng_state    <= pt_color_fast_ok ? E_PT_FAST : E_PT_UNPACK;
                             end
                             default: begin
                                 if (pt_wlen == 3'd4) begin
                                     pt_bit_total <= 6'd1;
-                                    eng_state    <= E_PT_UNPACK;
+                                    eng_state    <= pt_color_fast_ok ? E_PT_FAST : E_PT_UNPACK;
                                 end else if (!wait_half_valid) begin
                                     wait_half_data  <= pt_wval[15:0];
                                     wait_half_valid <= 1'b1;
@@ -760,7 +1074,7 @@ always @(posedge clk) begin
                                     pt_word         <= {pt_wval[15:0], wait_half_data};
                                     wait_half_valid <= 1'b0;
                                     pt_bit_total    <= 6'd1;
-                                    eng_state       <= E_PT_UNPACK;
+                                    eng_state       <= pt_color_fast_ok ? E_PT_FAST : E_PT_UNPACK;
                                 end
                             end
                         endcase
@@ -776,9 +1090,15 @@ always @(posedge clk) begin
                                  pix_cntl, screen_width_sel, color_depth);
 `endif
                     ssv_second <= 1'b0;
-                    fast_en    <= 1'b0;
                     if (color_depth == 2'd3 && !control1[9])
                         control1[4] <= 1'b0;
+                    // Shared clipped X-span computation for OP_RECT / OP_BLIT / OP_PAT (saves 2x 13b clippers!)
+                    span_base_x = (launch_cmd[15:13] == 3'd2) ? curx : destx[11:0];
+                    span_rx0    = launch_cmd[5] ? {1'b0, span_base_x} : ({1'b0, span_base_x} - {1'b0, map_cnt});
+                    span_rx1    = launch_cmd[5] ? ({1'b0, span_base_x} + {1'b0, map_cnt}) : {1'b0, span_base_x};
+                    span_cx0_w  = (span_rx0 < {1'b0, clip_x1}) ? clip_x1 : span_rx0[11:0];
+                    span_cx1_w  = (span_rx1 > {1'b0, clip_x2}) ? clip_x2 : span_rx1[11:0];
+                    span_empty  = span_rx1[12] || (span_rx1 < {1'b0, clip_x1}) || (span_rx0 > {1'b0, clip_x2});
                     case (launch_cmd[15:13])
                         3'd1: begin // Draw Line
                             if (!launch_cmd[8]) begin
@@ -813,12 +1133,24 @@ always @(posedge clk) begin
                                 x_rem       <= map_cnt;
                                 y_rem       <= mip_cnt;
                                 op_kind     <= OP_RECT;
-                                fast_en     <= launch_cmd[5] && launch_cmd[0] && launch_cmd[4] &&
-                                               (mix_sel == 2'd0) &&
-                                               ((foremix[3:0] == 4'h1) || (foremix[3:0] == 4'h2) ||
-                                                ((foremix[3:0] == 4'h7) && (foremix[6:5] == 2'd0 || foremix[6:5] == 2'd1))) &&
-                                               full_wmask && !control1[8];
-                                eng_state   <= E_STEP;
+                                if (launch_cmd[0] && launch_cmd[4] &&
+                                    (launch_cmd[5] || (curx >= map_cnt)) &&
+                                    (mix_sel == 2'd0) && rop_nodst_fg && fg_src_const &&
+                                    full_wmask && !control1[8]) begin
+                                    ddr_din_sel = 2'd0; ddr_din_we = 8'hFF; // loaded ONCE; static for entire OP_RECT!
+                                    span_cx0  <= span_cx0_w;
+                                    span_cx1  <= span_cx1_w;
+                                    rc_valid  <= 1'b0;
+                                    if (span_empty) begin
+                                        curx      <= curx;
+                                        cury      <= launch_cmd[7] ? (cury + mip_cnt + 12'd1) : (cury - mip_cnt - 12'd1);
+                                        eng_state <= E_IDLE;
+                                    end else begin
+                                        eng_state <= E_FAST_ROW;
+                                    end
+                                end else begin
+                                    eng_state <= E_STEP;
+                                end
                             end else begin
                                 wait_active     <= 1'b1;
                                 wait_cmd        <= launch_cmd;
@@ -835,8 +1167,7 @@ always @(posedge clk) begin
                             end
                         end
 
-                        3'd3: begin // CMD_POLY: Solid scanline trapezoid fill reusing idle BLT/Bresenham regs (0 new FFs)
-                            // sx=xl, dx_start=xr, sx_start=x2, sy=y2, y_rem=dy, bres_axstp[11:0]=dx, bres_e=err, dir_x=sx_dir
+                        3'd3: begin // CMD_POLY
                             if (cury <= desty[11:0]) begin
                                 wait_active <= 1'b0;
                                 sx          <= curx;
@@ -869,7 +1200,22 @@ always @(posedge clk) begin
                             x_rem       <= map_cnt;
                             y_rem       <= mip_cnt;
                             op_kind     <= OP_BLIT;
-                            eng_state   <= E_STEP;
+                            if (launch_cmd[0] && launch_cmd[4] &&
+                                (launch_cmd[5] || (destx[11:0] >= map_cnt && curx >= map_cnt)) &&
+                                (mix_sel == 2'd0) && (foremix[3:0] == 4'h7) && (foremix[6:5] == 2'd3) &&
+                                full_wmask && !control1[8] && !curx[11] && !destx[11]) begin
+                                if (span_empty) begin
+                                    eng_state <= E_IDLE;
+                                end else begin
+                                    span_cx0  <= span_cx0_w;
+                                    span_cx1  <= span_cx1_w;
+                                    span_sx0  <= (launch_cmd[5] ? curx : (curx - map_cnt)) + (span_cx0_w - span_rx0[11:0]);
+                                    rc_valid  <= 1'b0;
+                                    eng_state <= E_BLIT_ROW0;
+                                end
+                            end else begin
+                                eng_state <= E_STEP;
+                            end
                         end
 
                         3'd7: begin // 8x8 Pattern Fill
@@ -885,14 +1231,374 @@ always @(posedge clk) begin
                             x_rem       <= map_cnt;
                             y_rem       <= mip_cnt;
                             op_kind     <= OP_PAT;
-                            eng_state   <= E_STEP;
+                            pat_cached  <= 8'd0;
+                            if (launch_cmd[0] && launch_cmd[4] &&
+                                (curx[2:0] == 3'd0) &&
+                                (launch_cmd[5] || (destx[11:0] >= map_cnt)) &&
+                                (mix_sel == 2'd0) && (foremix[3:0] == 4'h7) && (foremix[6:5] == 2'd3) &&
+                                full_wmask && !control1[8] && !destx[11]) begin
+                                if (span_empty) begin
+                                    eng_state <= E_IDLE;
+                                end else begin
+                                    span_cx0  <= span_cx0_w;
+                                    span_cx1  <= span_cx1_w;
+                                    rc_valid  <= 1'b0;
+                                    eng_state <= E_FAST_ROW;
+                                end
+                            end else begin
+                                eng_state <= E_STEP;
+                            end
                         end
 
                         default: ;
                     endcase
                 end
+                end // decode_entry
             end
 
+            // ================================================================
+            // FAST PATH 1: Streaming 64-bit QWORD OP_RECT & Cached OP_PAT
+            // ================================================================
+            E_FAST_ROW: begin
+                if (dy_pos[11] || (dy_pos < clip_y1) || (dy_pos > clip_y2) || (|shared_baddr[23:22])) begin
+                    // Row clipped vertically or past 4 MB: skip in 1 cycle
+                    if (y_rem != 12'd0) begin
+                        y_rem  <= y_rem - 12'd1;
+                        dy_pos <= dir_y ? (dy_pos + 12'd1) : (dy_pos - 12'd1);
+                    end else begin
+                        if (op_kind == OP_RECT) begin
+                            curx <= dx_start;
+                            cury <= dir_y ? (dy_pos + 12'd1) : (dy_pos - 12'd1);
+                        end
+                        ddr_own   <= 1'b0;
+                        eng_state <= E_IDLE;
+                    end
+                end else if (op_kind == OP_PAT && !pat_cached[dy_pos[2:0]]) begin
+                    // Cache this pattern row (1/2/4 QWORDs) via shared E_BLIT_RD/_W!
+                    b_ridx    <= pat_buf_slot(dy_pos[2:0], 2'd0, color_depth);
+                    b_rd_rem  <= (color_depth == 2'd0) ? 10'd1 : (color_depth == 2'd3) ? 10'd4 : 10'd2;
+                    ddr_qaddr <= shared_baddr[21:3];
+                    eng_state <= E_BLIT_RD;
+                end else begin
+                    fq_cur    <= dst_span_qw0;
+                    fq_rem    <= dst_span_rem;
+                    fq_be0    <= dst_span_be0;
+                    fq_be1    <= dst_span_be1;
+                    fq_first  <= 1'b1;
+                    eng_state <= E_FAST_FILL;
+                end
+            end
+
+            // Unified 1-QWORD/clock streaming write engine for OP_RECT, OP_PAT, and OP_BLIT!
+            E_FAST_FILL: begin
+                if (!ddr_own) begin
+                    if (start_ok && !yield_req) begin
+                        cur_be       = (fq_first ? fq_be0 : 8'hFF) & ((fq_rem == 10'd1) ? fq_be1 : 8'hFF);
+                        ddr_own      <= 1'b1;
+                        ddr_we       <= 1'b1;
+                        ddr_burstcnt <= 8'd1;
+                        ddr_qaddr    <= fq_cur;
+                        if (op_kind != OP_RECT) begin ddr_din_sel = 2'd1; ddr_din_we = 8'hFF; end
+                        ddr_be       <= cur_be;
+                        fq_cur       <= fq_cur + 19'd1;
+                        fq_rem       <= fq_rem - 10'd1;
+                        fq_first     <= 1'b0;
+                        if (op_kind == OP_BLIT) begin
+                            b_lo    <= rc_data;
+                            rc_data <= bbuf_rq;
+                            b_ridx  <= b_ridx + 9'd1;
+                        end
+                    end
+                end else if (!ddr_busy) begin
+                    if (fq_rem == 10'd0) begin
+                        ddr_we  <= 1'b0;
+                        ddr_own <= 1'b0;
+                        if (y_rem != 12'd0) begin
+                            y_rem  <= y_rem - 12'd1;
+                            dy_pos <= dir_y ? (dy_pos + 12'd1) : (dy_pos - 12'd1);
+                            if (op_kind == OP_BLIT) begin
+                                sy        <= dir_y ? (sy + 12'd1) : (sy - 12'd1);
+                                eng_state <= E_BLIT_ROW0;
+                            end else begin
+                                eng_state <= E_FAST_ROW;
+                            end
+                        end else begin
+                            if (op_kind == OP_RECT) begin
+                                curx <= dx_start;
+                                cury <= dir_y ? (dy_pos + 12'd1) : (dy_pos - 12'd1);
+                            end
+                            eng_state <= E_IDLE;
+                        end
+                    end else if (yield_req) begin
+                        ddr_we  <= 1'b0;
+                        ddr_own <= 1'b0;
+                    end else begin
+                        // Stream next 64-bit QWORD back-to-back in 1 clock!
+                        ddr_qaddr <= fq_cur;
+                        if (op_kind != OP_RECT) begin ddr_din_sel = 2'd1; ddr_din_we = 8'hFF; end
+                        ddr_be    <= (fq_rem == 10'd1) ? fq_be1 : 8'hFF;
+                        fq_cur    <= fq_cur + 19'd1;
+                        fq_rem    <= fq_rem - 10'd1;
+                        if (op_kind == OP_BLIT) begin
+                            b_lo    <= rc_data;
+                            rc_data <= bbuf_rq;
+                            b_ridx  <= b_ridx + 9'd1;
+                        end
+                    end
+                end
+            end
+
+            // ================================================================
+            // FAST PATH 2: Burst-Read + Barrel-Shifted 64-bit Streaming OP_BLIT
+            // (shares E_BLIT_RD/_W with OP_PAT and E_FAST_FILL with OP_RECT/PAT)
+            // ================================================================
+            E_BLIT_ROW0: begin
+                if (dy_pos[11] || (dy_pos < clip_y1) || (dy_pos > clip_y2) || sy[11] || (|shared_baddr[23:22])) begin
+                    if (y_rem != 12'd0) begin
+                        y_rem  <= y_rem - 12'd1;
+                        sy     <= dir_y ? (sy + 12'd1) : (sy - 12'd1);
+                        dy_pos <= dir_y ? (dy_pos + 12'd1) : (dy_pos - 12'd1);
+                    end else begin
+                        eng_state <= E_IDLE;
+                    end
+                end else begin
+                    // Reuse shared dst_span_* for source burst range!
+                    b_rd_rem  <= dst_span_rem;
+                    ddr_qaddr <= dst_span_qw0;
+                    b_shift   <= shared_baddr[2:0]; // stash src byte offset
+                    b_ridx    <= 9'd0;
+                    eng_state <= E_BLIT_ROW1;
+                end
+            end
+
+            E_BLIT_ROW1: begin
+                if (|shared_baddr[23:22]) begin
+                    if (y_rem != 12'd0) begin
+                        y_rem     <= y_rem - 12'd1;
+                        sy        <= dir_y ? (sy + 12'd1) : (sy - 12'd1);
+                        dy_pos    <= dir_y ? (dy_pos + 12'd1) : (dy_pos - 12'd1);
+                        eng_state <= E_BLIT_ROW0;
+                    end else begin
+                        eng_state <= E_IDLE;
+                    end
+                end else begin
+                    fq_cur       <= dst_span_qw0;
+                    fq_rem       <= dst_span_rem;
+                    fq_be0       <= dst_span_be0;
+                    fq_be1       <= dst_span_be1;
+                    fq_first     <= 1'b1;
+                    b_src_lt_dst <= (b_shift < shared_baddr[2:0]);
+                    b_shift      <= b_shift - shared_baddr[2:0];
+                    eng_state    <= E_BLIT_RD;
+                end
+            end
+
+            E_BLIT_RD: begin
+                if (!ddr_own) begin
+                    if (start_ok && !yield_req) begin
+                        ddr_own      <= 1'b1;
+                        ddr_rd       <= 1'b1;
+                        ddr_burstcnt <= (b_rd_rem >= 10'd64) ? 8'd64 : b_rd_rem[7:0];
+                        b_burst_rem  <= (b_rd_rem >= 10'd64) ? 8'd64 : b_rd_rem[7:0];
+                    end
+                end else if (!ddr_busy) begin
+                    ddr_rd    <= 1'b0;
+                    ddr_qaddr <= ddr_qaddr + {11'd0, ddr_burstcnt};
+                    b_rd_rem  <= b_rd_rem - {2'd0, ddr_burstcnt};
+                    eng_state <= E_BLIT_RD_W;
+                end
+            end
+
+            E_BLIT_RD_W: begin
+                // Direct combinational M10K write via bbuf_we_w commits on this posedge (0 settle needed!)
+                if (ddr_dout_ready) begin
+                    b_ridx      <= b_ridx + 9'd1;
+                    b_burst_rem <= b_burst_rem - 8'd1;
+                    if (b_burst_rem == 8'd1) begin
+                        ddr_own <= 1'b0;
+                        if (op_kind == OP_PAT) begin
+                            pat_cached[dy_pos[2:0]] <= 1'b1;
+                            eng_state               <= E_FAST_ROW;
+                        end else if (b_rd_rem != 10'd0) begin
+                            eng_state <= E_BLIT_RD;
+                        end else begin
+                            b_ridx    <= 9'd0;
+                            b_prime   <= 2'd0;
+                            eng_state <= E_BLIT_PRIME;
+                        end
+                    end
+                end
+            end
+
+            E_BLIT_PRIME: begin
+                // Prime b_lo / rc_data (high QWORD) / bbuf_rq from registered M10K blit_buf:
+                //   src_off >= dst_off: b_lo=[0], rc_data=[1], bbuf_rq=[2], b_ridx=2
+                //   src_off <  dst_off: b_lo=0,   rc_data=[0], bbuf_rq=[1], b_ridx=1
+                if (b_src_lt_dst) begin
+                    case (b_prime)
+                        2'd0: begin b_lo <= 64'd0; b_ridx <= 9'd1; b_prime <= 2'd1; end // bbuf_rq gets [0]
+                        2'd1: begin rc_data <= bbuf_rq; b_prime <= 2'd2; end            // bbuf_rq gets [1]
+                        default: eng_state <= E_FAST_FILL;
+                    endcase
+                end else begin
+                    case (b_prime)
+                        2'd0: begin b_ridx <= 9'd1; b_prime <= 2'd1; end                  // bbuf_rq gets [0]
+                        2'd1: begin b_lo <= bbuf_rq; b_ridx <= 9'd2; b_prime <= 2'd2; end // bbuf_rq gets [1]
+                        2'd2: begin rc_data <= bbuf_rq; b_prime <= 2'd3; end              // bbuf_rq gets [2]
+                        default: eng_state <= E_FAST_FILL;
+                    endcase
+                end
+            end
+
+            // ================================================================
+            // UNIFIED FAST PATH 3 & 4: 64-bit Mono Expansion & Color Write-Combine
+            // ================================================================
+            E_PT_FAST: begin
+                if (pt_wr_pend) begin
+                    if (!ddr_own) begin
+                        if (start_ok && !yield_req) begin
+                            ddr_own      <= 1'b1;
+                            ddr_we       <= 1'b1;
+                            ddr_burstcnt <= 8'd1;
+                        end
+                    end else if (!ddr_we) begin
+                        if (yield_req) begin
+                            ddr_own <= 1'b0;
+                        end else begin
+                            ddr_we       <= 1'b1;
+                            ddr_burstcnt <= 8'd1;
+                        end
+                    end else if (!ddr_busy) begin
+                        ddr_we     <= 1'b0;
+                        pt_wr_pend <= 1'b0;
+                        wb_valid   <= 1'b0;
+                        ddr_be     <= 8'd0;
+                        rc_valid   <= 1'b0;
+                        if (wb_ret_decode) begin
+                            ddr_own       <= 1'b0;
+                            wb_ret_decode <= 1'b0;
+                            eng_state     <= E_DECODE;
+                        end else begin
+                            if (yield_req || !wait_active || pt_bit_idx >= pt_bit_total)
+                                ddr_own <= 1'b0;
+                            if (!wait_active || pt_bit_idx >= pt_bit_total)
+                                eng_state <= E_IDLE;
+                        end
+                    end
+                end else if (!wait_active || pt_bit_idx >= pt_bit_total) begin
+                    ddr_own   <= 1'b0;
+                    eng_state <= E_IDLE;
+                end else if (pt_newline) begin
+                    if (pt_is_mono) begin
+                        if (wait_cmd[10:9] == 2'd0) begin
+                            if (pt_bit_idx <= 6'd8 && pt_bit_total > 6'd8) begin
+                                pt_bit_idx <= 6'd8;
+                                pt_newline <= 1'b0;
+                            end else if (pt_bit_idx <= 6'd16 && pt_bit_total > 6'd16) begin
+                                pt_bit_idx <= 6'd16;
+                                pt_newline <= 1'b0;
+                            end else if (pt_bit_idx <= 6'd24 && pt_bit_total > 6'd24) begin
+                                pt_bit_idx <= 6'd24;
+                                pt_newline <= 1'b0;
+                            end else begin
+                                pt_bit_idx <= pt_bit_total;
+                                ddr_own    <= 1'b0;
+                                eng_state  <= E_IDLE;
+                            end
+                        end else if (wait_cmd[10:9] == 2'd1 && pt_bit_idx <= 6'd16 && pt_bit_total > 6'd16) begin
+                            pt_bit_idx <= 6'd16;
+                            pt_newline <= 1'b0;
+                        end else begin
+                            pt_bit_idx <= pt_bit_total;
+                            ddr_own    <= 1'b0;
+                            eng_state  <= E_IDLE;
+                        end
+                    end else begin
+                        if (wait_cmd[10:9] == 2'd0 && color_depth == 2'd0 && pt_bit_idx < pt_bit_total) begin
+                            pt_newline <= 1'b0;
+                        end else if (wait_cmd[10:9] == 2'd1 && color_depth == 2'd0 && pt_bit_idx <= 6'd2 && pt_bit_total > 6'd2) begin
+                            pt_bit_idx <= 6'd2;
+                            pt_newline <= 1'b0;
+                        end else if (wait_cmd[10:9] == 2'd1 && (color_depth == 2'd1 || color_depth == 2'd2) && pt_bit_idx <= 6'd1 && pt_bit_total > 6'd1) begin
+                            pt_bit_idx <= 6'd1;
+                            pt_newline <= 1'b0;
+                        end else begin
+                            pt_bit_idx <= pt_bit_total;
+                            ddr_own    <= 1'b0;
+                            eng_state  <= E_IDLE;
+                        end
+                    end
+                end else if (!pt_is_mono && wb_valid && (ddr_qaddr != shared_baddr[21:3])) begin
+                    // Color write-combine QWORD crossing: flush staged QWORD first
+                    pt_wr_pend <= 1'b1;
+                    if (ddr_own && !yield_req) begin
+                        ddr_we       <= 1'b1;
+                        ddr_burstcnt <= 8'd1;
+                    end else begin
+                        ddr_own <= 1'b0;
+                    end
+                end else begin
+                    pt_hit_end = ({8'd0, pt_chunk_w} > wait_xrem);
+                    // Advance coordinates & bit index (shared for Mono & Color!)
+                    pt_bit_idx <= pt_bit_idx + {2'd0, pt_chunk_w};
+                    if (pt_hit_end) begin
+                        pt_newline <= 1'b1;
+                        wait_x     <= wait_x1;
+                        wait_xrem  <= map_cnt;
+                        wait_y     <= dir_y ? (wait_y + 12'd1) : (wait_y - 12'd1);
+                        if (wait_yrem != 12'd0) begin
+                            wait_yrem <= wait_yrem - 12'd1;
+                        end else begin
+                            wait_active <= 1'b0;
+                            curx        <= wait_x1;
+                            cury        <= dir_y ? (wait_y + 12'd1) : (wait_y - 12'd1);
+                        end
+                    end else begin
+                        wait_x    <= wait_x + {8'd0, pt_chunk_w};
+                        wait_xrem <= wait_xrem - {8'd0, pt_chunk_w};
+                    end
+
+                    if (pt_is_mono) begin
+                        // Load ddr_qaddr/ddr_din/ddr_be unconditionally (breaks |m_be_w -> ena critical path!)
+                        ddr_qaddr    <= shared_baddr[21:3];
+                        ddr_din_sel  = 2'd2;
+                        ddr_din_we   = 8'hFF;
+                        ddr_be       <= m_be_w;
+                        ddr_burstcnt <= 8'd1;
+                        if (|m_be_w) begin
+                            pt_wr_pend <= 1'b1;
+                            if (ddr_own && !yield_req) ddr_we  <= 1'b1;
+                            else                       ddr_own <= 1'b0;
+                        end else if ((pt_bit_idx + {2'd0, pt_chunk_w} >= pt_bit_total) || (pt_hit_end && (wait_yrem == 12'd0))) begin
+                            ddr_own   <= 1'b0;
+                            eng_state <= E_IDLE;
+                        end
+                    end else begin
+                        c_be_next   = (wb_valid ? ddr_be : 8'd0) | pt_v_sh_ok;
+                        ddr_din_sel = 2'd3;
+                        ddr_din_we  = pt_v_sh;
+                        ddr_qaddr   <= shared_baddr[21:3];
+                        ddr_be      <= c_be_next;
+                        wb_valid    <= |c_be_next;
+                        if ((|c_be_next) && ((pt_chunk_w == pt_qpix_w) || pt_hit_end)) begin
+                            pt_wr_pend <= 1'b1;
+                            if (ddr_own && !yield_req) begin
+                                ddr_we       <= 1'b1;
+                                ddr_burstcnt <= 8'd1;
+                            end else begin
+                                ddr_own <= 1'b0;
+                            end
+                        end else if ((pt_bit_idx + {2'd0, pt_chunk_w} >= pt_bit_total) || (pt_hit_end && (wait_yrem == 12'd0))) begin
+                            ddr_own   <= 1'b0;
+                            eng_state <= E_IDLE;
+                        end
+                    end
+                end
+            end
+
+            // ================================================================
+            // GENERAL PIXEL-BY-PIXEL ENGINE (ROPs, Partial Mask, ColorCmp, Lines, Poly)
+            // ================================================================
             E_PT_UNPACK: begin
                 if (!wait_active || pt_bit_idx >= pt_bit_total) begin
                     eng_state <= E_IDLE;
@@ -934,12 +1640,7 @@ always @(posedge clk) begin
                     dx_pos <= wait_x;
                     dy_pos <= wait_y;
                     if (pt_is_mono) begin
-                        bidx_swap  = (!wait_cmd[12] && wait_cmd[10:9] == 2'd2 && pt_len == 3'd4) ?
-                                     {pt_bit_idx[5], ~pt_bit_idx[4:3], (3'd7 - pt_bit_idx[2:0])} :
-                                     (!wait_cmd[12] && wait_cmd[10:9] != 2'd0 && pt_len >= 3'd2) ?
-                                     {pt_bit_idx[5:4], ~pt_bit_idx[3], (3'd7 - pt_bit_idx[2:0])} :
-                                     {pt_bit_idx[5:3], (3'd7 - pt_bit_idx[2:0])};
-                        pt_cur_bit <= pt_word[bidx_swap[4:0]];
+                        pt_cur_bit <= mono_win8[0];
                         pt_cur_src <= 32'd0;
                     end else begin
                         pt_cur_bit <= 1'b1;
@@ -959,129 +1660,51 @@ always @(posedge clk) begin
                 tmp_baddr = shared_baddr;
                 boff      = tmp_baddr[2:0];
 
-                if (fast_en && op_kind == OP_RECT) begin
-                    if ((|tmp_baddr[23:22]) || dy_pos[11] || (dy_pos < clip_y1) || (dy_pos > clip_y2)) begin
-                        // Entire row is outside 4MB VRAM or Y scissors: skip whole row in 1 cycle!
-                        x_rem     <= 12'd0;
-                        eng_state <= E_NEXT;
-                    end else if (!px_in_clip) begin
-                        eng_state <= E_NEXT;
-                    end else begin
-                        final_px = ((foremix[3:0] == 4'h1) ? 32'd0 : (foremix[3:0] == 4'h2) ? 32'hFFFF_FFFF : (foremix[6:5] == 2'd0) ? backcolor : forecolor) & dmask;
-                        clip_dx  = clip_x2 - dx_pos;
-                        rem_px   = (|x_rem[11:3])   ? 4'd8 : ({1'b0, x_rem[2:0]}   + 4'd1);
-                        clip_px  = (|clip_dx[11:3]) ? 4'd8 : ({1'b0, clip_dx[2:0]} + 4'd1);
-                        case (color_depth)
-                            2'd0: begin
-                                q_pix    = 4'd8 - {1'b0, boff};
-                            end
-                            2'd1, 2'd2: begin
-                                q_pix    = 4'd4 - {2'b00, boff[2:1]};
-                            end
-                            default: begin
-                                q_pix    = 4'd2 - {3'b000, boff[2]};
-                            end
-                        endcase
-                        min_qr   = (q_pix < rem_px) ? q_pix : rem_px;
-                        chunk_px = (min_qr < clip_px) ? min_qr : clip_px;
-                        chunk_m1 = (chunk_px - 4'd1);
-                        case (color_depth)
-                            2'd0:      n_bytes = chunk_px;
-                            2'd1, 2'd2: n_bytes = {chunk_px[2:0], 1'b0};
-                            default:   n_bytes = {chunk_px[1:0], 2'b00};
-                        endcase
-                        case (n_bytes)
-                            4'd1:    fast_mask = 8'h01;
-                            4'd2:    fast_mask = 8'h03;
-                            4'd3:    fast_mask = 8'h07;
-                            4'd4:    fast_mask = 8'h0F;
-                            4'd5:    fast_mask = 8'h1F;
-                            4'd6:    fast_mask = 8'h3F;
-                            4'd7:    fast_mask = 8'h7F;
-                            default: fast_mask = 8'hFF;
-                        endcase
-                        fast_be = fast_mask << boff;
-                        dx_pos <= dx_pos + {8'd0, chunk_m1};
-                        x_rem  <= x_rem  - {8'd0, chunk_m1};
-                        ddr_addr  <= FB_BASE_WORDS | {10'd0, tmp_baddr[21:3]};
-                        wr_px     <= final_px;
-                        ddr_be    <= fast_be;
-                        eng_state <= E_WR_DST;
-                    end
-                end else if (!line_draw || !px_in_clip || (|tmp_baddr[23:22])) begin
+                if (!line_draw || !px_in_clip || (|tmp_baddr[23:22])) begin
                     eng_state <= E_NEXT;
                 end else begin
                     cur_dst_baddr <= tmp_baddr;
                     if (op_kind == OP_BLIT || op_kind == OP_PAT) begin
                         eng_state <= E_RD_SRC;
                     end else begin
-                        next_mix = (op_kind == OP_PT && pt_is_mono) ? (pt_cur_bit ? foremix : backmix) : foremix;
-                        case (next_mix[6:5])
-                            2'd0: next_src = backcolor;
-                            2'd1: next_src = forecolor;
-                            2'd2: next_src = pt_cur_src;
-                            default: next_src = 32'd0;
-                        endcase
-                        cur_mix       <= next_mix;
-                        cur_srcval    <= next_src & dmask;
-                        rop_is_noop   = (next_mix[3:0] == 4'h3);
-                        cmp_fail      = control1[8] && (control1[7] != ((next_src & dmask) == (color_compare & dmask)));
-                        rop_needs_dst = !full_wmask ||
-                                        (next_mix[3:0] != 4'h1 && next_mix[3:0] != 4'h2 &&
-                                         next_mix[3:0] != 4'h4 && next_mix[3:0] != 4'h7);
-                        if (rop_is_noop || cmp_fail) begin
+                        cur_mix    <= ev_mix;
+                        cur_srcval <= ev_src;
+                        if (ev_noop || ev_cmp_fail) begin
                             eng_state <= E_NEXT;
-                        end else if (rop_needs_dst) begin
+                        end else if (ev_need_dst) begin
                             eng_state <= E_RD_DST;
                         end else begin
-                            final_px = apply_mix_nodst(next_mix[3:0], next_src & dmask) & dmask;
-                            ddr_addr <= FB_BASE_WORDS | {10'd0, tmp_baddr[21:3]};
-                            wr_px    <= final_px;
-                            ddr_be   <= ((color_depth == 2'd0) ? 8'h01 : (color_depth == 2'd3) ? 8'h0F : 8'h03) << boff;
-                            eng_state <= E_WR_DST;
+                            ddr_qaddr    <= tmp_baddr[21:3];
+                            ddr_din_sel  = 2'd0; ddr_din_we = 8'hFF;
+                            ddr_be       <= ((color_depth == 2'd0) ? 8'h01 : (color_depth == 2'd3) ? 8'h0F : 8'h03) << boff;
+                            ddr_burstcnt <= 8'd1;
+                            eng_state    <= E_WR_DST;
                         end
                     end
                 end
             end
 
             E_RD_SRC: begin
-                if (rc_valid && rc_tag == shared_baddr[21:3]) begin : src_hit_eval
-                    reg [31:0] spx;
-                    spx = extract_pixel(rc_data, shared_baddr[2:0], color_depth);
-                    if (mix_sel == 2'd3) begin
-                        next_mix = ((spx & readmask & dmask) != 32'd0) ? foremix : backmix;
-                    end else begin
-                        next_mix = foremix;
-                    end
-                    case (next_mix[6:5])
-                        2'd0: next_src = backcolor;
-                        2'd1: next_src = forecolor;
-                        2'd3: next_src = spx;
-                        default: next_src = 32'd0;
-                    endcase
-                    cur_mix       <= next_mix;
-                    cur_srcval    <= next_src & dmask;
-                    rop_is_noop   = (next_mix[3:0] == 4'h3);
-                    cmp_fail      = control1[8] && (control1[7] != ((next_src & dmask) == (color_compare & dmask)));
-                    rop_needs_dst = !full_wmask ||
-                                    (next_mix[3:0] != 4'h1 && next_mix[3:0] != 4'h2 &&
-                                     next_mix[3:0] != 4'h4 && next_mix[3:0] != 4'h7);
-                    if (rop_is_noop || cmp_fail) begin
+                if (rc_valid && rc_tag == shared_baddr[21:3]) begin
+                    cur_mix    <= ev_mix;
+                    cur_srcval <= ev_src;
+                    if (ev_noop || ev_cmp_fail) begin
                         eng_state <= E_NEXT;
-                    end else if (rop_needs_dst) begin
+                    end else if (ev_need_dst) begin
                         eng_state <= E_RD_DST;
                     end else begin
-                        final_px = apply_mix_nodst(next_mix[3:0], next_src & dmask) & dmask;
-                        ddr_addr <= FB_BASE_WORDS | {10'd0, cur_dst_baddr[21:3]};
-                        wr_px    <= final_px;
-                        ddr_be   <= ((color_depth == 2'd0) ? 8'h01 : (color_depth == 2'd3) ? 8'h0F : 8'h03) << cur_dst_baddr[2:0];
-                        eng_state <= E_WR_DST;
+                        ddr_qaddr    <= cur_dst_baddr[21:3];
+                        ddr_din_sel  = 2'd0; ddr_din_we = 8'hFF;
+                        ddr_be       <= ((color_depth == 2'd0) ? 8'h01 : (color_depth == 2'd3) ? 8'h0F : 8'h03) << cur_dst_baddr[2:0];
+                        ddr_burstcnt <= 8'd1;
+                        eng_state    <= E_WR_DST;
                     end
                 end else if (!ddr_own) begin
                     if (start_ok) begin
-                        ddr_own  <= 1'b1;
-                        ddr_rd   <= 1'b1;
-                        ddr_addr <= FB_BASE_WORDS | {10'd0, shared_baddr[21:3]};
+                        ddr_own      <= 1'b1;
+                        ddr_rd       <= 1'b1;
+                        ddr_burstcnt <= 8'd1;
+                        ddr_qaddr    <= shared_baddr[21:3];
                     end
                 end else if (!ddr_busy) begin
                     ddr_rd    <= 1'b0;
@@ -1100,20 +1723,18 @@ always @(posedge clk) begin
             end
 
             E_RD_DST: begin
-                if (rc_valid && rc_tag == cur_dst_baddr[21:3]) begin : dst_hit_eval
-                    reg [31:0] dpx, mpx;
-                    dpx = extract_pixel(rc_data, cur_dst_baddr[2:0], color_depth);
-                    mpx = apply_mix(cur_mix[3:0], cur_srcval, dpx);
-                    final_px = ((mpx & writemask) | (dpx & ~writemask)) & dmask;
-                    ddr_addr <= FB_BASE_WORDS | {10'd0, cur_dst_baddr[21:3]};
-                    wr_px    <= final_px;
-                    ddr_be   <= ((color_depth == 2'd0) ? 8'h01 : (color_depth == 2'd3) ? 8'h0F : 8'h03) << cur_dst_baddr[2:0];
-                    eng_state <= E_WR_DST;
+                if (rc_valid && rc_tag == cur_dst_baddr[21:3]) begin
+                    ddr_qaddr    <= cur_dst_baddr[21:3];
+                    ddr_din_sel  = 2'd0; ddr_din_we = 8'hFF;
+                    ddr_be       <= ((color_depth == 2'd0) ? 8'h01 : (color_depth == 2'd3) ? 8'h0F : 8'h03) << cur_dst_baddr[2:0];
+                    ddr_burstcnt <= 8'd1;
+                    eng_state    <= E_WR_DST;
                 end else if (!ddr_own) begin
                     if (start_ok) begin
-                        ddr_own  <= 1'b1;
-                        ddr_rd   <= 1'b1;
-                        ddr_addr <= FB_BASE_WORDS | {10'd0, cur_dst_baddr[21:3]};
+                        ddr_own      <= 1'b1;
+                        ddr_rd       <= 1'b1;
+                        ddr_burstcnt <= 8'd1;
+                        ddr_qaddr    <= cur_dst_baddr[21:3];
                     end
                 end else if (!ddr_busy) begin
                     ddr_rd    <= 1'b0;
@@ -1140,7 +1761,7 @@ always @(posedge clk) begin
                 end else if (!ddr_busy) begin
                     ddr_own <= 1'b0;
                     ddr_we  <= 1'b0;
-                    if (rc_valid && rc_tag == ddr_addr[18:0]) begin
+                    if (rc_valid && rc_tag == ddr_qaddr) begin
                         for (bi = 0; bi < 8; bi = bi + 1)
                             if (ddr_be[bi]) rc_data[bi*8 +: 8] <= ddr_din[bi*8 +: 8];
                     end
@@ -1164,7 +1785,6 @@ always @(posedge clk) begin
                         end else begin
                             curx      <= dx_start;
                             cury      <= dir_y ? (dy_pos + 12'd1) : (dy_pos - 12'd1);
-                            fast_en   <= 1'b0;
                             eng_state <= E_IDLE;
                         end
                     end
@@ -1313,7 +1933,7 @@ always @(posedge clk) begin
                     eng_state  <= E_IDLE;
                 end else if (rc_valid && rc_tag == shared_baddr[21:3]) begin : pt_rd_hit
                     reg [31:0] spx;
-                    spx = extract_pixel(rc_data, shared_baddr[2:0], color_depth) & dmask & readmask;
+                    spx = rc_px & dmask & readmask;
                     case (color_depth)
                         2'd0: begin
                             case (pt_rd_idx[1:0])
@@ -1359,9 +1979,10 @@ always @(posedge clk) begin
                     end
                 end else if (!ddr_own) begin
                     if (start_ok) begin
-                        ddr_own  <= 1'b1;
-                        ddr_rd   <= 1'b1;
-                        ddr_addr <= FB_BASE_WORDS | {10'd0, shared_baddr[21:3]};
+                        ddr_own      <= 1'b1;
+                        ddr_rd       <= 1'b1;
+                        ddr_burstcnt <= 8'd1;
+                        ddr_qaddr    <= shared_baddr[21:3];
                     end
                 end else if (!ddr_busy) begin
                     ddr_rd    <= 1'b0;
@@ -1395,6 +2016,18 @@ always @(posedge clk) begin
 
             default: eng_state <= E_IDLE;
         endcase
+
+        // Factored 4:1 byte-enabled ddr_din update (eliminates 23:1 mux across 64 bits!)
+        for (bi = 0; bi < 8; bi = bi + 1) begin
+            if (ddr_din_we[bi]) begin
+                case (ddr_din_sel)
+                    2'd0: ddr_din[bi*8 +: 8] <= rep_out64[bi*8 +: 8];
+                    2'd1: ddr_din[bi*8 +: 8] <= fast_out64[bi*8 +: 8];
+                    2'd2: ddr_din[bi*8 +: 8] <= m_data_w[bi*8 +: 8];
+                    2'd3: ddr_din[bi*8 +: 8] <= c_data64_w[bi*8 +: 8];
+                endcase
+            end
+        end
     end
 end
 

@@ -95,7 +95,8 @@ module svga_linebuf
 	input      [63:0] ddr_dout,
 	input             ddr_dout_ready,
 	input             ddr_busy,        // DDR busy, or the other master has work in flight
-	output            owner            // this module holds the bus
+	output            owner,           // this module holds the bus
+	output            req_pending      // scanline fetch waiting for DDR3 arbiter
 );
 
 localparam [28:0] FB_BASE_WORDS = 29'h07F0_0000; // 0x3F80_0000 >> 3
@@ -326,7 +327,8 @@ reg        hgc_fetch_word;
 wire [10:0] hgc_y_end   = hgc_orgy + {5'd0, (6'd63 - hgc_posy)};
 wire        hgc_y_match = hgc_en && ({1'b0, req_line} >= hgc_orgy) && ({1'b0, req_line} <= hgc_y_end);
 
-assign owner = (state != S_IDLE);
+assign owner       = (state != S_IDLE);
+assign req_pending = enable && req_valid && !req_taken;
 
 always @(posedge clk) begin
 	lb_we     <= 0;
@@ -361,8 +363,8 @@ always @(posedge clk) begin
 				end
 				else if (~ddr_rd) begin
 					ddr_addr     <= cur_addr;
-					ddr_burstcnt <= (words_left >= 10'd8) ? 8'd8 : words_left[7:0];
-					burst_left   <= (words_left >= 10'd8) ? 8'd8 : words_left[7:0];
+					ddr_burstcnt <= (words_left >= 10'd64) ? 8'd64 : words_left[7:0];
+					burst_left   <= (words_left >= 10'd64) ? 8'd64 : words_left[7:0];
 					ddr_rd       <= 1;
 				end
 				else if (~ddr_busy) begin

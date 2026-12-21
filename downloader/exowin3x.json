@@ -2,7 +2,7 @@
   "db_id": "flynnsbit/exowin3x",
   "db_url": "https://raw.githubusercontent.com/flynnsbit/z486_MiSTer/exodos-win3x-s3accel/downloader/exowin3x.json.zip",
   "base_files_url": "",
-  "timestamp": 1797883142,
+  "timestamp": 1797893763,
   "v": 1,
   "folders": {
     "_Computer": {},
@@ -11,8 +11,8 @@
   },
   "files": {
     "_Computer/eXoWin3x_20261221.rbf": {
-      "hash": "4d0fd3a4a82fdfc346e23d9f5bac10a4",
-      "size": 4586300,
+      "hash": "9603efa74f526f82404e7019176cc591",
+      "size": 4547420,
       "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261221-exowin3x/eXoWin3x_20261221.rbf",
       "reboot": false
     },

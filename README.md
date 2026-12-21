@@ -185,8 +185,9 @@ To fit the full z486 CPU + x87 FPU + SB16/OPL3 + native SVGA + full S3 8514/A 2D
 
 | Quartus Prime 17.0.2 Fit Metric (`5CSEBA6U23I7`) | Usage |
 |---|---|
-| **Logic utilization (ALMs)** | **41,349 / 41,910 (99%)** |
-| **Block Memory Bits** | **3,776,809 / 5,662,720 (67%)** |
+| **Logic utilization (ALMs)** | **41,031 / 41,910 (98%)** |
+| **Block Memory Bits** | **3,809,577 / 5,662,720 (67%)** *(519 / 553 M10Ks)* |
+| **DSP Blocks** | **63 / 112 (56%)** |
 | **Combinational Loops (TimeQuest STA)** | **0** |
 | **Build Errors** | **0** |
 
