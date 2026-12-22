@@ -150,9 +150,10 @@ wire  [9:0] px24_new = not_displaying ? 10'd0 : px24 + 1'd1;      // (blanking p
 wire [11:0] b24_off  = {px24_new, 1'b0} + px24_new;              // 24bpp: byte offset of that pixel (3p)
 reg        nd_d, vs_d;
 reg  [1:0] dot_ph;                                               // dotdiv phase counter (2x or 4x)
-wire       dot_adv = (dotdiv == 2'd0) ? 1'b1 :
-                     (dotdiv == 2'd1) ? (dot_ph[0] | first_dot) :
-                                        ((dot_ph == 2'd3) | first_dot); // this ce_pix starts a new dot
+wire [1:0] dot_ph_cur = first_dot ? 2'd0 : dot_ph;               // phase of THIS dot (0 on first displayed dot)
+wire       dot_adv    = (dotdiv == 2'd0) ? 1'b1 :
+                        (dotdiv == 2'd1) ? (dot_ph_cur[0] == 1'b1) :
+                                           (dot_ph_cur == 2'd3); // advance x_cnt on LAST dot of each pixel
 wire [10:0] x_next = not_displaying ? 11'd0 : dot_adv ? x_cnt + 1'd1 : x_cnt;
 
 // fetch request to the engine (single entry; the engine latches it on accept)
@@ -207,7 +208,7 @@ always @(posedge clk) begin
 		if (ce_pix) begin
 			nd_d       <= not_displaying;
 			x_cnt      <= x_next;
-			dot_ph     <= first_dot ? 2'd0 : (dot_ph + 2'd1);         // free-running (the pixel clock enable
+			dot_ph     <= dot_ph_cur + 2'd1;                  // free-running (the pixel clock enable
 			                                                  // must keep running in blanking), realigned
 			                                                  // at the first displayed dot of the line
 			case (bpp)
