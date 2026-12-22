@@ -178,6 +178,7 @@ localparam CONF_STR = {
 	"P2O[95],CPU Pipeline,Fast,Compatible;",
 	"P2-;",
 	"P2O[116:115],Video Card,ET4000AX,S3 Trio64,S3 Vision864,Standard VGA;",
+	"P2O[117],Gravis UltraSound,On,Off;",
 	"P2FC5,ROMBINVBI,VGA BIOS (boot1),30100000;",
 	"P2-;",
   "P2OCE,Joystick Type,2 Buttons,4 Buttons,Gravis Pro,None,CH Flightst., Thrustmaster;",
@@ -211,7 +212,7 @@ localparam CONF_STR = {
 	"MT32-pi: MT-32 v2,",
 	"MT32-pi: CM-32L,",
 	"MT32-pi: Unknown mode;",
-	"V,nv-",`BUILD_DATE   // shown on the MiSTer About screen; the stock core shows no version
+	"V,exodos-",`BUILD_DATE   // shown on the MiSTer About screen; identifies the eXoDOS GUS+S3 build
 };
 
 wire        clk_sys;
@@ -931,8 +932,8 @@ system #(
 	.ENABLE_SHARED_MAILBOX(1'b1),
 	// DE10-Nano deliberately remains the PC-only build.
 	.ENABLE_VOODOO(1'b0),
-	.ENABLE_GUS(1'b0),
-	.ENABLE_S3_ACCEL(1'b1),
+	.ENABLE_GUS(1'b1),
+	.ENABLE_S3_ACCEL(1'b0),
 	.ENABLE_HW_DEBUG(ENABLE_HW_DEBUG)
 ) core (
 	.clk_sys             (clk_cpu),
