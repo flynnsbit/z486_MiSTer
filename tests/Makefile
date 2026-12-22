@@ -139,5 +139,25 @@ $(OBJ_DIR)/Vtb_sdram_size: tb_sdram_size.sv ../src/memory/sdram.v | $(OBJ_DIR)
 	$(VERILATOR) --binary --timing -Wno-fatal --Mdir $(OBJ_DIR)/sdram \
 		--top-module tb_sdram_size $^ -o ../Vtb_sdram_size
 
+.PHONY: test-sound-dsp
+test-sound-dsp: $(OBJ_DIR)/Vtb_sound_dsp
+	./$(OBJ_DIR)/Vtb_sound_dsp
+
+test: test-sound-dsp
+
+$(OBJ_DIR)/Vtb_sound_dsp: tb_sound_dsp.sv ../src/soc/sound/sound_dsp.v | $(OBJ_DIR)
+	$(VERILATOR) --binary --timing -Wno-fatal --Mdir $(OBJ_DIR)/sound_dsp \
+		--top-module tb_sound_dsp $^ -o ../Vtb_sound_dsp
+
+.PHONY: test-ps2
+test-ps2: $(OBJ_DIR)/Vtb_ps2_mouse_kbd
+	./$(OBJ_DIR)/Vtb_ps2_mouse_kbd
+
+test: test-ps2
+
+$(OBJ_DIR)/Vtb_ps2_mouse_kbd: tb_ps2_mouse_kbd.sv ../src/soc/ps2.v ../src/common/simple_fifo.v | $(OBJ_DIR)
+	$(VERILATOR) --binary --timing -Wno-fatal --Mdir $(OBJ_DIR)/ps2_mouse_kbd \
+		--top-module tb_ps2_mouse_kbd $^ -o ../Vtb_ps2_mouse_kbd
+
 clean:
 	rm -rf $(OBJ_DIR)
