@@ -8,6 +8,7 @@ module gus_ddr #(parameter [28:0] BASE = {4'h3, 8'hE0, 17'd0})   // byte address
 (
 	input             clk,
 	input             reset,
+	input             soc_ph,         // 1 on clk cycles ending at a clk_soc rising edge (1'b1 if 1:1)
 
 	input             mem_req,
 	input             mem_we,
@@ -55,11 +56,12 @@ assign ddr_din  = w_r ? {4{d_r}} : {8{d_r[7:0]}};
 
 integer i;
 always @(posedge clk) begin
-	mem_ack <= 1'b0;
+	if (soc_ph) mem_ack <= 1'b0;
 
 	if (reset) begin
 		state     <= S_IDLE;
 		tag_valid <= 1'b0;
+		mem_ack   <= 1'b0;
 	end
 	else case (state)
 		S_IDLE:

@@ -5,6 +5,7 @@ derive_clock_uncertainty
 # Cut them so TimeQuest reports real datapaths.
 set_false_path -from [get_registers {*cpu_reset_n*}]
 set_false_path -from [get_registers {*reset_sync_r*}]
+set_false_path -from [get_registers {*reset_soc_r*}]
 set_false_path -from [get_registers {*boot_done*}]
 
 # The segmentation adder (seg_linear) reaches the early-read accept

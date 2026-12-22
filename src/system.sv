@@ -1,10 +1,13 @@
 // z486 SoC - z486 CPU with ao486-derived peripherals
 module system (
     input         clk_sys,
+    input         clk_soc,
+    input         clk_vga,
     input         reset,
     input         hps_apply_reset,
     output        software_reset,    // keyboard controller 0xFE reset command
 	input  [27:0] clock_rate,
+	input  [27:0] clock_rate_vga,
 	input         dotclk,            // dot-clock PLL output (asynchronous to clk_sys)
 	input         dotclk_valid,      // the PLL runs at the rate video_dot_rate asks for, settled
 	output  [2:0] video_dot_rate,    // dot-clock family the VGA mode wants (vga.v)
@@ -273,6 +276,7 @@ module system (
 );
 
 parameter SYS_FREQ = 50_000_000;
+parameter bit SPLIT_SOC_CLK = 1'b0;
 parameter DCACHE_SET_BITS = 8;   // dcache size: 8 = 16KB, 7 = 8KB
 // 1: the memory returns a cache-line read (ext_mem0_line_read) in wrapping
 // order from the requested dword, so D-cache fills ask for the missing dword
@@ -289,6 +293,16 @@ parameter ENABLE_GUS = 1'b0;      // Gravis UltraSound (proof of concept; sample
 parameter ENABLE_S3_ACCEL = 1'b0; // S3 Vision864/Trio64 8514/A 2D accelerator (uses DDR3 slot when ENABLE_GUS==0)
 parameter bit ENABLE_HW_DEBUG = 1'b0;
 localparam [6:0] CPU_CLOCK_MHZ = SYS_FREQ / 1_000_000;
+localparam integer SOC_FREQ    = SPLIT_SOC_CLK ? (SYS_FREQ / 2) : SYS_FREQ;
+wire [27:0] soc_clock_rate     = SPLIT_SOC_CLK ? {1'b0, clock_rate[27:1]} : clock_rate;
+
+// Synchronous 2:1 phase detector (clk_sys = 2 * clk_soc, same PLL, edges aligned).
+// soc_ph is 1 during the clk_sys cycle ending at a clk_soc rising edge.
+reg soc_tg = 1'b0;
+reg soc_tg_cpu = 1'b0;
+always @(posedge clk_soc) soc_tg <= ~soc_tg;
+always @(posedge clk_sys) soc_tg_cpu <= soc_tg;
+wire soc_ph = SPLIT_SOC_CLK ? (soc_tg == soc_tg_cpu) : 1'b1;
 
 assign cpu_pe      = debug_cpu_pe;
 assign cpu_vm      = debug_cpu_vm;
@@ -296,13 +310,17 @@ assign cpu_cs      = debug_cpu_cs;
 assign cpu_eip     = debug_cpu_eip;
 assign cpu_cs_base = debug_cpu_cs_base;
 
-// reset duplication to reduce fanout
+// reset duplication to reduce fanout (one fanout tree per clock domain)
 reg [15:0] rst /* synthesis syn_preserve = "true" */;
 always @(posedge clk_sys)
 	rst <= {16{reset}};
 
-wire ide0_reset = rst[3];
-wire ide1_reset = rst[5];
+reg [15:0] rst_soc /* synthesis syn_preserve = "true" */;
+always @(posedge clk_soc)
+	rst_soc <= {16{reset}};
+
+wire ide0_reset = rst_soc[3];
+wire ide1_reset = rst_soc[5];
 
 wire        a20_enable;
 reg         a20_enable_r;
@@ -416,9 +434,13 @@ wire        iobus_ide_write;
 wire [31:0] iobus_ide_writedata;
 wire        iobus_ide_32;
 
-// IO bus adapter ready/dout
+// IO bus adapter ready/dout (iobus_adapter runs on clk_soc; gate ready to 1 clk_sys pulse)
 wire [31:0] io_bus_dout;
-wire        io_bus_ready;
+wire        io_bus_ready_soc;
+wire        cpu_vga_io_wr;
+wire        cpu_vga_io_ready;
+wire        vga_pio_write;
+wire        io_bus_ready = cpu_vga_io_ready | (SPLIT_SOC_CLK ? (io_bus_ready_soc && !soc_ph) : io_bus_ready_soc);
 
 // PIC INTA bridge signals
 wire [31:0] inta_din;
@@ -588,6 +610,8 @@ wire  [3:0] s3_mmio_be;
 wire [31:0] s3_mmio_wdata;
 wire        s3_cpu_wait, s3_cpu_rvalid, s3_accel_busy;
 wire [31:0] s3_cpu_rdata;
+wire        s3_io_rvalid_soc;
+wire [31:0] s3_io_rdata_soc;
 // SVGA framebuffer descriptor wires (video_*) are now module outputs.
 
 // ============================================================================
@@ -684,6 +708,7 @@ assign cpu_line_resp_valid = boot_done && !cpu_inta && !cpu_io_sig &&
 pic_inta_bridge inta_bridge (
     .clk                (clk_sys),
     .reset_n            (~rst[0]),
+    .soc_ph             (soc_ph),
     .pic_interrupt_do   (interrupt_do),
     .pic_interrupt_vector(interrupt_vector),
     .pic_interrupt_done (interrupt_done),
@@ -792,6 +817,39 @@ assign mm_write      = boot_done ? avm_write         : 1'b1;
 // graphics window (used by S3VSND.DRV VRAM sizing probe before SVGA mode is active).
 wire        vga_fb_en = (~video_flags[2] && |video_flags[1:0]) ||
                         (is_s3_card && (vga_memmode[2:1] == 2'b10) && |video_wr_seg);
+
+// Ordered posted Mode-X VGA I/O (0x3C4/3C5 Map Mask, 0x3CE/3CF != Misc reg 6):
+// shares main_memory's 32-entry posted VGA FIFO so Mode-X plane switches drain
+// strictly in-order with A0000h writes without stalling the CPU.
+// Track 5-bit seq index so S3 extended sequencer regs (SR08..SR1F) never alias SR02.
+reg  [4:0] posted_seq_idx;
+reg  [3:0] posted_gc_idx;
+wire [15:0] cpu_io_base_port = {cpu_addr[15:2], 2'b00};
+wire cpu_io_wr_req = boot_done && cpu_valid && cpu_write && cpu_io_sig && !cpu_inta;
+wire [4:0] seq_idx_in = is_s3_card ? cpu_dout_z[4:0] : {2'd0, cpu_dout_z[2:0]};
+wire safe_seq_wr = (cpu_io_base_port == 16'h03C4) && (
+    (cpu_be == 4'b0001) ||
+    ((cpu_be == 4'b0010) && (posted_seq_idx == 5'd2)) ||
+    ((cpu_be == 4'b0011) && (seq_idx_in == 5'd2))
+);
+wire safe_gc_wr = (cpu_io_base_port == 16'h03CC) && (
+    (cpu_be == 4'b0100) ||
+    ((cpu_be == 4'b1000) && (posted_gc_idx != 4'd6)) ||
+    ((cpu_be == 4'b1100) && (cpu_dout_z[19:16] != 4'd6))
+);
+assign cpu_vga_io_wr = cpu_io_wr_req && !vga_fb_en && (safe_seq_wr || safe_gc_wr);
+
+always @(posedge clk_sys) begin
+    if (reset) begin
+        posted_seq_idx <= 5'd0;
+        posted_gc_idx  <= 4'd0;
+    end else if (cpu_io_wr_req && io_bus_ready) begin
+        if ((cpu_io_base_port == 16'h03C4) && cpu_be[0])
+            posted_seq_idx <= seq_idx_in;
+        if ((cpu_io_base_port == 16'h03CC) && cpu_be[2])
+            posted_gc_idx  <= cpu_dout_z[19:16];
+    end
+end
 wire [28:0] fb_ddram_addr;
 wire [63:0] fb_ddram_din;
 wire  [7:0] fb_ddram_be;
@@ -803,6 +861,7 @@ wire  [7:0] fb_ddram_burstcnt;
 main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX)) main_memory (
     .clk               (clk_sys),
     .reset             (reset),
+    .soc_ph            (soc_ph),
 
     .cpu_addr          (mm_addr),
     .cpu_din           (mm_din),
@@ -816,6 +875,8 @@ main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX)) main_memory (
     .cpu_ready         (mm_ready),
     .cpu_valid         (mm_valid),
     .cpu_write         (mm_write),
+    .cpu_vga_io_wr     (cpu_vga_io_wr),
+    .cpu_vga_io_ready  (cpu_vga_io_ready),
     .ram_size          (ram_size),
 
     // SDRAM interface (valid/ready)
@@ -838,6 +899,7 @@ main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX)) main_memory (
 	.vga_writedata     (vga_writedata),
 	.vga_read          (vga_read),
 	.vga_write         (vga_write),
+	.vga_pio_write     (vga_pio_write),
 	.vga_write_dword   (vga_write_dword),
 	.vga_writedata_dword(vga_writedata_dword),
 	.vga_dword_write_ok(vga_dword_write_ok),
@@ -892,6 +954,8 @@ reg         dma_held_wr;
 reg  [23:0] dma_held_addr;
 reg  [15:0] dma_held_data;
 reg         dma_held_16bit;
+reg         dma_resp_hold_v;
+reg  [15:0] dma_resp_hold_data;
 assign dma_snoop_addr = {8'h0, dma_held_addr};
 // Invalidate while a DMA write is pending, not only in the exact SDRAM accept
 // cycle. This is conservative and keeps SDRAM port arbitration out of the cache
@@ -904,8 +968,8 @@ always @(posedge clk_sys) begin
     end else if (dma_held_valid && dma_mem_ready) begin
         // SDRAM accepted — release hold
         dma_held_valid <= 0;
-    end else if ((dma_read | dma_write) && !dma_held_valid) begin
-        // New DMA request — capture and hold
+    end else if (soc_ph && (dma_read | dma_write) && !dma_held_valid) begin
+        // New DMA request from clk_soc — sample once per clk_soc cycle and hold
         dma_held_valid <= 1;
         dma_held_wr    <= dma_write;
         dma_held_addr  <= dma_address;
@@ -958,13 +1022,29 @@ always @(posedge clk_sys) begin
         dma_mem_wr <= dma_held_wr;
 end
 
-assign dma_waitrequest   = dma_held_valid && !dma_mem_ready;
-assign dma_readdatavalid = dma_mem_resp_valid && !dma_mem_wr;
-// Select correct byte/word from 32-bit memory response based on byte address
-assign dma_readdata      = dma_held_16bit ?
+wire [15:0] dma_rdata_now = dma_held_16bit ?
     (dma_held_addr[1] ? dma_mem_dout[31:16] : dma_mem_dout[15:0]) :
     (dma_held_addr[1] ? {8'h0, dma_held_addr[0] ? dma_mem_dout[31:24] : dma_mem_dout[23:16]}
                       : {8'h0, dma_held_addr[0] ? dma_mem_dout[15:8]  : dma_mem_dout[7:0]});
+
+always @(posedge clk_sys) begin
+    if (rst[0]) begin
+        dma_resp_hold_v    <= 1'b0;
+        dma_resp_hold_data <= 16'd0;
+    end else begin
+        if (soc_ph)
+            dma_resp_hold_v <= 1'b0;
+        if (dma_mem_resp_valid && !dma_mem_wr) begin
+            dma_resp_hold_v    <= 1'b1;
+            dma_resp_hold_data <= dma_rdata_now;
+        end
+    end
+end
+
+assign dma_waitrequest   = dma_held_valid && !dma_mem_ready;
+assign dma_readdatavalid = SPLIT_SOC_CLK ? dma_resp_hold_v : (dma_mem_resp_valid && !dma_mem_wr);
+// Select correct byte/word from 32-bit memory response based on byte address
+assign dma_readdata      = SPLIT_SOC_CLK ? dma_resp_hold_data : dma_rdata_now;
 
 wire [7:0] iobus_readdata8 =
 	( speedctl_cs                            ) ? speedctl_readdata :
@@ -989,21 +1069,21 @@ wire [7:0] iobus_readdata8 =
 	                                             8'hFF;
 
 // ============================================================================
-// IO Bus Adapter (z486 IO cycles to byte-sequential peripheral bus)
+// IO Bus Adapter (z486 IO cycles to byte-sequential peripheral bus on clk_soc)
 // ============================================================================
 iobus_adapter #(
-    .CLOCK_RATE_HZ(SYS_FREQ)
+    .CLOCK_RATE_HZ(SOC_FREQ)
 ) iobus_adapter (
-    .clk               (clk_sys),
-    .reset_n           (~rst[0]),
+    .clk               (clk_soc),
+    .reset_n           (~rst_soc[0]),
     // z486 bus
     .cpu_addr          (cpu_addr),
     .cpu_be            (cpu_be),
     .cpu_din           (cpu_dout_z),
     .cpu_dout          (io_bus_dout),
     .cpu_io_rd         (cpu_valid && !cpu_write && cpu_io_sig && !cpu_inta),
-    .cpu_io_wr         (cpu_valid && cpu_write && cpu_io_sig && !cpu_inta),
-    .cpu_io_ready      (io_bus_ready),
+    .cpu_io_wr         (cpu_valid && cpu_write && cpu_io_sig && !cpu_inta && !cpu_vga_io_wr),
+    .cpu_io_ready      (io_bus_ready_soc),
     // Peripheral byte bus
     .io_address        (iobus_address),
     .io_address_next   (iobus_address_next),
@@ -1031,8 +1111,8 @@ iobus_adapter #(
     .s3_io_be          (s3_io_be),
     .s3_io_wdata       (s3_io_wdata),
     .s3_io_wait        (s3_cpu_wait),
-    .s3_io_rdata       (s3_cpu_rdata),
-    .s3_io_rvalid      (s3_cpu_rvalid),
+    .s3_io_rdata       (s3_io_rdata_soc),
+    .s3_io_rvalid      (s3_io_rvalid_soc),
     // Direct-handled (unused)
     .direct_readdata   (8'hFF),
     .direct_handled    (1'b0)
@@ -1040,8 +1120,8 @@ iobus_adapter #(
 
 `ifdef Z486_VOODOO
 zsst_pci_config zsst_pci_config (
-    .clk(clk_sys),
-    .reset_n(~rst[0] && ENABLE_VOODOO),
+    .clk(clk_soc),
+    .reset_n(~rst_soc[0] && ENABLE_VOODOO),
     .io_address(iobus_address),
     .io_read(iobus_read),
     .io_write(iobus_write),
@@ -1063,7 +1143,7 @@ assign zsst_pci_init_enable = 32'd0;
 // Device selects are registered with the I/O address: decoded from the
 // address the adapter loads next, on the edge that loads it, so they match
 // iobus_address in every cycle and peripheral paths start at a register.
-always @(posedge clk_sys) begin
+always @(posedge clk_soc) begin
 	if (iobus_address_load) begin
 		ide0_cs       <= ({iobus_address_next[15:3], 3'd0} == 16'h01F0) || ({iobus_address_next[15:0]} == 16'h03F6);
 		ide1_cs       <= ({iobus_address_next[15:3], 3'd0} == 16'h0170) || ({iobus_address_next[15:0]} == 16'h0376);
@@ -1109,7 +1189,7 @@ always @(posedge clk_sys) begin
 	end else begin
 		if (x87_ferr && !x87_ferr_d) irq_13 <= 1'b1;
 		if (!x87_ferr) x87_ignne <= 1'b0;
-		if (iobus_write && fpu_cs) begin
+		if (soc_ph && iobus_write && fpu_cs) begin
 			irq_13    <= 1'b0;
 			x87_ignne <= x87_ferr;
 		end
@@ -1117,8 +1197,8 @@ always @(posedge clk_sys) begin
 end
 
 sysctl speed_control (
-    .clk(clk_sys),
-    .reset(reset),
+    .clk(clk_soc),
+    .reset(rst_soc[0]),
     .io_address(iobus_address[2:0]),
     .io_write(iobus_write),
     .io_cs(speedctl_cs),
@@ -1135,8 +1215,8 @@ assign syscfg = ctlport;
 
 dma dma
 (
-	.clk               (clk_sys),
-	.rst_n             (~rst[1]),
+	.clk               (clk_soc),
+	.rst_n             (~rst_soc[1]),
 
 	.mem_address       (dma_address),
 	.mem_16bit         (dma_16bit),
@@ -1193,10 +1273,10 @@ dma dma
 
 floppy floppy
 (
-	.clk               (clk_sys),
-	.rst_n             (~rst[2]),
+	.clk               (clk_soc),
+	.rst_n             (~rst_soc[2]),
 
-	.clock_rate        (clock_rate),
+	.clock_rate        (soc_clock_rate),
 
 	.io_address        (iobus_address[2:0]),
 	.io_writedata      (iobus_writedata_byte),
@@ -1228,10 +1308,10 @@ floppy floppy
 
 // PC gameport / joystick interface at I/O port 201h.
 // Derived from ao486 joystick module.
-joystick #(.CLOCK_RATE(SYS_FREQ)) joystick
+joystick #(.CLOCK_RATE(SOC_FREQ)) joystick
 (
-    .rst_n             (~rst[0]),
-    .clk               (clk_sys),
+    .rst_n             (~rst_soc[0]),
+    .clk               (clk_soc),
 
     .read              (iobus_read & joy_cs),
     .write             (iobus_write & joy_cs),
@@ -1362,10 +1442,10 @@ generate if (ENABLE_GUS) begin : g_gus
 	assign sample_gus_l = gus_on ? gus_audio_l : 16'd0;
 	assign sample_gus_r = gus_on ? gus_audio_r : 16'd0;
 
-	gus #(.CLK_RATE(SYS_FREQ)) gus
+	gus #(.CLK_RATE(SOC_FREQ)) gus
 	(
-		.clk           (clk_sys),
-		.reset         (reset | ~gus_on),
+		.clk           (clk_soc),
+		.reset         (rst_soc[12] | ~gus_on),
 		.enable        (gus_on & boot_done),
 		.io_address8   (iobus_address[8]),
 		.io_address    (iobus_address[3:0]),
@@ -1399,6 +1479,7 @@ generate if (ENABLE_GUS) begin : g_gus
 	(
 		.clk            (clk_sys),
 		.reset          (reset | ~boot_done | ~gus_on),
+		.soc_ph         (soc_ph),
 		.mem_req        (gus_mem_req),
 		.mem_we         (gus_mem_we),
 		.mem_word       (gus_mem_word),
@@ -1418,10 +1499,12 @@ generate if (ENABLE_GUS) begin : g_gus
 		.ddr_dout_ready (ddram_dout_ready & ~lf_owner)
 	);
 	assign gus_ddram_burstcnt = 8'd1;
-	assign s3_cpu_wait    = 1'b0;
-	assign s3_cpu_rdata   = 32'd0;
-	assign s3_cpu_rvalid  = 1'b0;
-	assign s3_accel_busy  = 1'b0;
+	assign s3_cpu_wait      = 1'b0;
+	assign s3_cpu_rdata     = 32'd0;
+	assign s3_cpu_rvalid    = 1'b0;
+	assign s3_io_rvalid_soc = 1'b0;
+	assign s3_io_rdata_soc  = 32'd0;
+	assign s3_accel_busy    = 1'b0;
 end else begin : g_no_gus
 	assign gus_readdata      = 8'hFF;
 	assign gus_wait          = 1'b0;
@@ -1434,7 +1517,26 @@ end else begin : g_no_gus
 	assign sample_gus_r      = 16'd0;
 
 	if (ENABLE_S3_ACCEL) begin : g_s3_accel
-		wire        s3_req   = s3_io_req | s3_mmio_req;
+		// Bridge iobus_adapter (clk_soc) <-> s3_accel (clk_sys) using synchronous soc_ph.
+		reg        s3_io_rvalid_hold;
+		reg [31:0] s3_io_rdata_hold;
+		always @(posedge clk_sys) begin
+			if (reset || !boot_done) begin
+				s3_io_rvalid_hold <= 1'b0;
+				s3_io_rdata_hold  <= 32'd0;
+			end else begin
+				if (soc_ph)
+					s3_io_rvalid_hold <= 1'b0;
+				if (s3_io_req && !s3_io_wr && s3_cpu_rvalid && !soc_ph) begin
+					s3_io_rvalid_hold <= 1'b1;
+					s3_io_rdata_hold  <= s3_cpu_rdata;
+				end
+			end
+		end
+		assign s3_io_rvalid_soc = SPLIT_SOC_CLK ? (s3_io_rvalid_hold | s3_cpu_rvalid) : s3_cpu_rvalid;
+		assign s3_io_rdata_soc  = (SPLIT_SOC_CLK && s3_io_rvalid_hold) ? s3_io_rdata_hold : s3_cpu_rdata;
+		wire        s3_io_req_cpu = SPLIT_SOC_CLK ? (s3_io_req && (s3_io_wr ? soc_ph : !(s3_io_rvalid_hold || s3_cpu_rvalid))) : s3_io_req;
+		wire        s3_req   = s3_io_req_cpu | s3_mmio_req;
 		wire        s3_wr    = s3_io_req ? s3_io_wr    : s3_mmio_wr;
 		wire [15:0] s3_addr  = s3_io_req ? s3_io_addr  : s3_mmio_addr;
 		wire  [3:0] s3_be    = s3_io_req ? s3_io_be    : s3_mmio_be;
@@ -1477,10 +1579,12 @@ end else begin : g_no_gus
 		assign gus_ddram_din      = 64'd0;
 		assign gus_ddram_be       = 8'd0;
 		assign gus_ddram_burstcnt = 8'd1;
-		assign s3_cpu_wait    = 1'b0;
-		assign s3_cpu_rdata   = 32'd0;
-		assign s3_cpu_rvalid  = 1'b0;
-		assign s3_accel_busy  = 1'b0;
+		assign s3_cpu_wait      = 1'b0;
+		assign s3_cpu_rdata     = 32'd0;
+		assign s3_cpu_rvalid    = 1'b0;
+		assign s3_io_rvalid_soc = 1'b0;
+		assign s3_io_rdata_soc  = 32'd0;
+		assign s3_accel_busy    = 1'b0;
 	end
 end endgenerate
 
@@ -1509,7 +1613,7 @@ assign dbg_cpu_din_z        = cpu_din_z;
 // Fast IDE reads, as on ao486: the HPS raises DRQ before the sector is in the
 // buffer, and a data-port read that gets ahead of it (no_data) keeps io_read
 // asserted until the word arrives while iobus_adapter holds the CPU cycle.
-always @(posedge clk_sys) begin
+always @(posedge clk_soc) begin
 	if (iobus_ide_read & ide0_cs & ide0_nodata & (iobus_ide_address == 4'd0)) ide0_wait <= 1'b1;
 	if (~ide0_nodata) ide0_wait <= 1'b0;
 	if (iobus_ide_read & ide1_cs & ide1_nodata & (iobus_ide_address == 4'd0)) ide1_wait <= 1'b1;
@@ -1526,7 +1630,7 @@ wire        ide0_io_32    = ide0_wide ? iobus_ide_32 : 1'b0;
 
 ide ide0
 (
-	.clk               (clk_sys),
+	.clk               (clk_soc),
 	.rst_n             (~ide0_reset),
 
 	.io_address        (ide0_io_addr),
@@ -1560,7 +1664,7 @@ wire        ide1_io_32    = ide1_wide ? iobus_ide_32 : 1'b0;
 
 ide ide1
 (
-	.clk               (clk_sys),
+	.clk               (clk_soc),
 	.rst_n             (~ide1_reset),
 
 	.io_address        (ide1_io_addr),
@@ -1586,10 +1690,10 @@ ide ide1
 );
 
 // timers
-pit #(.CLOCK_RATE(SYS_FREQ)) pit
+pit #(.CLOCK_RATE(SOC_FREQ)) pit
 (
-	.clk               (clk_sys),
-	.rst_n             (~rst[6]),
+	.clk               (clk_soc),
+	.rst_n             (~rst_soc[6]),
 
 	.io_address        ({iobus_address[5],iobus_address[1:0]}),
 	.io_writedata      (iobus_writedata_byte),
@@ -1612,8 +1716,8 @@ assign software_reset = ~ps2_reset_n;
 
 ps2 ps2
 (
-	.clk               (clk_sys),
-	.rst_n             (~rst[7]),
+	.clk               (clk_soc),
+	.rst_n             (~rst_soc[7]),
 
 	.io_address        (iobus_address[3:0]),
 	.io_writedata      (iobus_writedata_byte),
@@ -1646,10 +1750,10 @@ rtc #(
 	.FPU_PRESENT       (ENABLE_X87)
 ) rtc
 (
-	.clk               (clk_sys),
-	.rst_n             (~rst[8]),
+	.clk               (clk_soc),
+	.rst_n             (~rst_soc[8]),
 
-	.clock_rate        (clock_rate),
+	.clock_rate        (soc_clock_rate),
 
 	.io_address        (iobus_address[0]),
 	.io_writedata      (iobus_writedata_byte),
@@ -1672,11 +1776,11 @@ sound #(
 	.ENABLE_CMS(ENABLE_CMS)
 ) sound
 (
-	.clk               (clk_sys),
+	.clk               (clk_soc),
 	.clk_audio         (clk_audio),
-	.rst_n             (~rst[15]),
+	.rst_n             (~rst_soc[15]),
 
-	.clock_rate        (clock_rate),
+	.clock_rate        (soc_clock_rate),
 
 	.address           (iobus_address[3:0]),
 	.writedata         (iobus_writedata_byte),
@@ -1729,23 +1833,23 @@ vga #(
 	.ONDEMAND_SCANOUT(VGA_ONDEMAND_SCANOUT)
 ) vga_inst
 (
-	.clk_sys           (clk_sys),
-	.rst_n             (~rst[9]),
-	.clk_vga           (clk_sys),
-	.clock_rate_vga    (clock_rate),
+	.clk_sys           (clk_soc),
+	.rst_n             (~rst_soc[9]),
+	.clk_vga           (clk_vga),
+	.clock_rate_vga    (clock_rate_vga),
 	.dotclk            (dotclk),
 	.dotclk_valid      (dotclk_valid),
 	.vga_dot_rate      (video_dot_rate),
 	.vga_dot_slaved    (video_dot_slaved),
 
-	.io_address        (iobus_address[3:0]),
-	.io_read           (iobus_read),
+	.io_address        (vga_pio_write ? vga_address[3:0] : iobus_address[3:0]),
+	.io_read           (vga_pio_write ? 1'b0             : iobus_read),
 	.io_readdata       (vga_io_readdata),
-	.io_write          (iobus_write),
-	.io_writedata      (iobus_writedata_byte),
-	.io_b_cs           (vga_b_cs),
-	.io_c_cs           (vga_c_cs),
-	.io_d_cs           (vga_d_cs),
+	.io_write          (vga_pio_write ? 1'b1             : iobus_write),
+	.io_writedata      (vga_pio_write ? vga_writedata    : iobus_writedata_byte),
+	.io_b_cs           (vga_pio_write ? 1'b0             : vga_b_cs),
+	.io_c_cs           (vga_pio_write ? 1'b1             : vga_c_cs),
+	.io_d_cs           (vga_pio_write ? 1'b0             : vga_d_cs),
 
 	.mem_address       (vga_address),
 	.mem_read          (vga_read),
@@ -1833,8 +1937,8 @@ vga #(
 
 pic pic
 (
-	.clk               (clk_sys),
-	.rst_n             (~rst[10]),
+	.clk               (clk_soc),
+	.rst_n             (~rst_soc[10]),
 
 	.io_address        (iobus_address[0]),
 	.io_writedata      (iobus_writedata_byte),
@@ -2056,7 +2160,7 @@ always @(posedge clk_sys) begin
 
         // BIOS POST/debug progress ports. Bochs BIOS commonly uses 0x80 while
         // the current simulation notes also mention 0x190, so latch both.
-        if (iobus_write && (iobus_address == 16'h0080 || iobus_address == 16'h0190)) begin
+        if (soc_ph && iobus_write && (iobus_address == 16'h0080 || iobus_address == 16'h0190)) begin
             debug_post_code <= iobus_writedata_byte;
             debug_post_write <= 1'b1;
         end
@@ -2100,10 +2204,10 @@ assign mpu_readdata = iobus_address[0]
                     ? {!mpu_ack_pending, mpu_fifo_full, 6'b000000}
                     : 8'hFE;
 
-always @(posedge clk_sys) begin
+always @(posedge clk_soc) begin
     mpu_tx_wr <= 1'b0;
 
-    if (reset) begin
+    if (rst_soc[11]) begin
         mpu_fifo_wr     <= 8'd0;
         mpu_fifo_rd     <= 8'd0;
         mpu_fifo_count  <= 9'd0;
@@ -2151,18 +2255,19 @@ end
 
 uart_tx_V2 mpu_uart_tx_i
 (
-    .clk      (clk_sys),
+    .clk      (clk_soc),
     .din      (mpu_tx_data),
     .wr_en    (mpu_tx_wr),
     .tx_busy  (mpu_tx_busy),
     .tx_p     (mpu_uart_tx)
 );
 
-defparam mpu_uart_tx_i.clk_freq  = SYS_FREQ;
+defparam mpu_uart_tx_i.clk_freq  = SOC_FREQ;
 defparam mpu_uart_tx_i.uart_freq = 31250;
 
 // Export debug byte for UART bridge to wrap as type 0x07
-wire bios_dbg_write = iobus_write && debug_port_cs;
+// Gate with soc_ph so both clk_sys (Verilator) and clk_soc (hardware) sample each byte once.
+wire bios_dbg_write = iobus_write && debug_port_cs && soc_ph;
 assign dbg_uart_byte = iobus_writedata_byte;
 assign dbg_uart_we   = bios_dbg_write;
 
