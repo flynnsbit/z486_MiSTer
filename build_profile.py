@@ -124,7 +124,9 @@ PROFILES: dict[str, Profile] = {
             ("ROUTER_TIMING_OPTIMIZATION_LEVEL", "MAXIMUM"),
             ("ROUTER_CLOCKING_TOPOLOGY_ANALYSIS", "ON"),
             ("FITTER_AGGRESSIVE_ROUTABILITY_OPTIMIZATION", "ALWAYS"),
-            ("SEED", "4"),
+            ("OPTIMIZE_HOLD_TIMING", '"ALL PATHS"'),
+            ("OPTIMIZE_MULTI_CORNER_TIMING", "ON"),
+            ("SEED", "7"),
         ),
     ),
     "85mhz": Profile(
@@ -151,7 +153,9 @@ PROFILES: dict[str, Profile] = {
             ("ROUTER_TIMING_OPTIMIZATION_LEVEL", "MAXIMUM"),
             ("ROUTER_CLOCKING_TOPOLOGY_ANALYSIS", "ON"),
             ("FITTER_AGGRESSIVE_ROUTABILITY_OPTIMIZATION", "ALWAYS"),
-            ("SEED", "4"),
+            ("OPTIMIZE_HOLD_TIMING", '"ALL PATHS"'),
+            ("OPTIMIZE_MULTI_CORNER_TIMING", "ON"),
+            ("SEED", "7"),
         ),
     ),
     "90mhz": Profile(
