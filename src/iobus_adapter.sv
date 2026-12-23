@@ -111,6 +111,7 @@ localparam integer OPL_CYCLE_CLKS = (CLOCK_RATE_HZ * OPL_ISA_BCLKS + 7_999_999) 
 localparam integer OPL_EXTRA_CLKS = (OPL_CYCLE_CLKS > 2) ? OPL_CYCLE_CLKS - 2 : 0;
 localparam integer OPL_WAIT_BITS = (OPL_EXTRA_CLKS > 0) ? $clog2(OPL_EXTRA_CLKS + 1) : 1;
 reg [OPL_WAIT_BITS-1:0] opl_wait;
+reg        cap_done;     // Latched io_readdata on cycle T+2 before ISA pacing wait
 
 // Match 8-bit ISA ports that software times with tight CPU polling loops:
 //   0x388-0x38B: AdLib / OPL3
@@ -176,6 +177,7 @@ always @(posedge clk) begin
         s3_io_wdata <= 32'd0;
         was_active <= 1'b0;
         opl_wait <= 0;
+        cap_done <= 1'b0;
     end else begin
         // Deassert strobes by default
         io_read <= 1'b0;
@@ -234,6 +236,7 @@ always @(posedge clk) begin
             S_ISSUE0: begin
                 if (active_be[0]) begin
                     opl_wait <= is_isa_paced_port(byte_addr[15:0]) ? OPL_EXTRA_CLKS[OPL_WAIT_BITS-1:0] : {OPL_WAIT_BITS{1'b0}};
+                    cap_done <= 1'b0;
                     if (is_read)
                         io_read <= 1'b1;
                     else begin
@@ -255,10 +258,12 @@ always @(posedge clk) begin
             S_WAIT0: begin
                 if (io_wait) begin
                     state <= S_WAIT0;   // the selected peripheral needs more time: the wait state is held
+                end else if (is_read) begin
+                    // Capture immediately before ISA pacing delay so destructive reads
+                    // (e.g. SB16 DSP 0x22A read_buffer pop on io_read) aren't overwritten!
+                    state <= S_CAP0;
                 end else if (opl_wait != 0) begin
                     opl_wait <= opl_wait - 1'b1;
-                end else if (is_read) begin
-                    state <= S_CAP0;
                 end else if (active_be[1]) begin
                     state <= S_ISSUE1;
                 end else if (active_be[2]) begin
@@ -274,15 +279,20 @@ always @(posedge clk) begin
             end
 
             S_CAP0: begin
-                read_accum[7:0] <= io_readdata;
-                if (active_be[1]) begin
+                if (!cap_done) begin
+                    read_accum[7:0] <= io_readdata;
+                    cap_done <= 1'b1;
+                end
+                if (opl_wait != 0) begin
+                    opl_wait <= opl_wait - 1'b1;
+                end else if (active_be[1]) begin
                     state <= S_ISSUE1;
                 end else if (active_be[2]) begin
                     state <= S_ISSUE2;
                 end else if (active_be[3]) begin
                     state <= S_ISSUE3;
                 end else begin
-                    cpu_dout <= {read_accum[31:8], io_readdata};
+                    cpu_dout <= cap_done ? read_accum : {read_accum[31:8], io_readdata};
                     cpu_io_ready <= 1'b1;
                     was_active <= 1'b1;
                     state <= S_IDLE;
@@ -295,6 +305,7 @@ always @(posedge clk) begin
             S_ISSUE1: begin
                 if (active_be[1]) begin
                     opl_wait <= is_isa_paced_port(byte_addr[15:0] + 16'd1) ? OPL_EXTRA_CLKS[OPL_WAIT_BITS-1:0] : {OPL_WAIT_BITS{1'b0}};
+                    cap_done <= 1'b0;
                     if (is_read)
                         io_read <= 1'b1;
                     else begin
@@ -314,10 +325,10 @@ always @(posedge clk) begin
             S_WAIT1: begin
                 if (io_wait) begin
                     state <= S_WAIT1;   // the selected peripheral needs more time: the wait state is held
-                end else if (opl_wait != 0) begin
-                    opl_wait <= opl_wait - 1'b1;
                 end else if (is_read) begin
                     state <= S_CAP1;
+                end else if (opl_wait != 0) begin
+                    opl_wait <= opl_wait - 1'b1;
                 end else if (active_be[2]) begin
                     state <= S_ISSUE2;
                 end else if (active_be[3]) begin
@@ -331,13 +342,18 @@ always @(posedge clk) begin
             end
 
             S_CAP1: begin
-                read_accum[15:8] <= io_readdata;
-                if (active_be[2]) begin
+                if (!cap_done) begin
+                    read_accum[15:8] <= io_readdata;
+                    cap_done <= 1'b1;
+                end
+                if (opl_wait != 0) begin
+                    opl_wait <= opl_wait - 1'b1;
+                end else if (active_be[2]) begin
                     state <= S_ISSUE2;
                 end else if (active_be[3]) begin
                     state <= S_ISSUE3;
                 end else begin
-                    cpu_dout <= {read_accum[31:16], io_readdata, read_accum[7:0]};
+                    cpu_dout <= cap_done ? read_accum : {read_accum[31:16], io_readdata, read_accum[7:0]};
                     cpu_io_ready <= 1'b1;
                     was_active <= 1'b1;
                     state <= S_IDLE;
@@ -350,6 +366,7 @@ always @(posedge clk) begin
             S_ISSUE2: begin
                 if (active_be[2]) begin
                     opl_wait <= is_isa_paced_port(byte_addr[15:0] + 16'd2) ? OPL_EXTRA_CLKS[OPL_WAIT_BITS-1:0] : {OPL_WAIT_BITS{1'b0}};
+                    cap_done <= 1'b0;
                     if (is_read)
                         io_read <= 1'b1;
                     else begin
@@ -367,10 +384,10 @@ always @(posedge clk) begin
             S_WAIT2: begin
                 if (io_wait) begin
                     state <= S_WAIT2;   // the selected peripheral needs more time: the wait state is held
-                end else if (opl_wait != 0) begin
-                    opl_wait <= opl_wait - 1'b1;
                 end else if (is_read) begin
                     state <= S_CAP2;
+                end else if (opl_wait != 0) begin
+                    opl_wait <= opl_wait - 1'b1;
                 end else if (active_be[3]) begin
                     state <= S_ISSUE3;
                 end else begin
@@ -382,11 +399,16 @@ always @(posedge clk) begin
             end
 
             S_CAP2: begin
-                read_accum[23:16] <= io_readdata;
-                if (active_be[3]) begin
+                if (!cap_done) begin
+                    read_accum[23:16] <= io_readdata;
+                    cap_done <= 1'b1;
+                end
+                if (opl_wait != 0) begin
+                    opl_wait <= opl_wait - 1'b1;
+                end else if (active_be[3]) begin
                     state <= S_ISSUE3;
                 end else begin
-                    cpu_dout <= {read_accum[31:24], io_readdata, read_accum[15:0]};
+                    cpu_dout <= cap_done ? read_accum : {read_accum[31:24], io_readdata, read_accum[15:0]};
                     cpu_io_ready <= 1'b1;
                     was_active <= 1'b1;
                     state <= S_IDLE;
@@ -399,6 +421,7 @@ always @(posedge clk) begin
             S_ISSUE3: begin
                 if (active_be[3]) begin
                     opl_wait <= is_isa_paced_port(byte_addr[15:0] + 16'd3) ? OPL_EXTRA_CLKS[OPL_WAIT_BITS-1:0] : {OPL_WAIT_BITS{1'b0}};
+                    cap_done <= 1'b0;
                     if (is_read)
                         io_read <= 1'b1;
                     else begin
@@ -414,10 +437,10 @@ always @(posedge clk) begin
             S_WAIT3: begin
                 if (io_wait) begin
                     state <= S_WAIT3;   // the selected peripheral needs more time: the wait state is held
-                end else if (opl_wait != 0) begin
-                    opl_wait <= opl_wait - 1'b1;
                 end else if (is_read) begin
                     state <= S_CAP3;
+                end else if (opl_wait != 0) begin
+                    opl_wait <= opl_wait - 1'b1;
                 end else begin
                     cpu_dout <= read_accum;
                     cpu_io_ready <= 1'b1;
@@ -427,11 +450,18 @@ always @(posedge clk) begin
             end
 
             S_CAP3: begin
-                read_accum[31:24] <= io_readdata;
-                cpu_dout <= {io_readdata, read_accum[23:0]};
-                cpu_io_ready <= 1'b1;
-                was_active <= 1'b1;
-                state <= S_IDLE;
+                if (!cap_done) begin
+                    read_accum[31:24] <= io_readdata;
+                    cap_done <= 1'b1;
+                end
+                if (opl_wait != 0) begin
+                    opl_wait <= opl_wait - 1'b1;
+                end else begin
+                    cpu_dout <= cap_done ? read_accum : {io_readdata, read_accum[23:0]};
+                    cpu_io_ready <= 1'b1;
+                    was_active <= 1'b1;
+                    state <= S_IDLE;
+                end
             end
 
             // ================================================================
