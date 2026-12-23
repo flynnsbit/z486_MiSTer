@@ -25,13 +25,13 @@ module  pll_0002(
 		.reference_clock_frequency("50.0 MHz"),
 		.operation_mode("direct"),
 		.number_of_clocks(3),
-		.output_clock_frequency0("90.000000 MHz"),
+		.output_clock_frequency0("85.000000 MHz"),
 		.phase_shift0("0 ps"),
 		.duty_cycle0(50),
-		.output_clock_frequency1("90.000000 MHz"),
-		.phase_shift1("5556 ps"),
+		.output_clock_frequency1("85.000000 MHz"),
+		.phase_shift1("5882 ps"),
 		.duty_cycle1(50),
-		.output_clock_frequency2("45.000000 MHz"),
+		.output_clock_frequency2("42.500000 MHz"),
 		.phase_shift2("0 ps"),
 		.duty_cycle2(50),
 		.output_clock_frequency3("0 MHz"),
@@ -90,4 +90,3 @@ module  pll_0002(
 		.refclk	(refclk)
 	);
 endmodule
-
