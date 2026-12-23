@@ -102,12 +102,12 @@ PROFILES: dict[str, Profile] = {
     ),
     "production": Profile(
         name="production",
-        description="85 MHz clk_cpu / 42.5 MHz clk_soc, 180 deg SDRAM, area-aware S3 accel fit, HW debug off",
+        description="85 MHz clk_cpu / 42.5 MHz clk_soc, 180 deg SDRAM, high-perf CPU + area-aware S3 accel fit, HW debug off",
         pll_summary="85 / 42.5 MHz, SDRAM phase 180 deg",
         clock_rate_hz=85_000_000,
         enable_hw_debug=False,
         assignments=(
-            ("OPTIMIZATION_MODE", '"AGGRESSIVE AREA"'),
+            ("OPTIMIZATION_MODE", '"HIGH PERFORMANCE EFFORT"'),
             ("ALLOW_POWER_UP_DONT_CARE", "ON"),
             ("OPTIMIZE_POWER_DURING_FITTING", "OFF"),
             ("OPTIMIZE_POWER_DURING_SYNTHESIS", "OFF"),
@@ -131,12 +131,12 @@ PROFILES: dict[str, Profile] = {
     ),
     "85mhz": Profile(
         name="85mhz",
-        description="85 MHz clk_cpu / 42.5 MHz clk_soc, 180 deg SDRAM, area-aware S3 accel fit, HW debug off",
+        description="85 MHz clk_cpu / 42.5 MHz clk_soc, 180 deg SDRAM, high-perf CPU + area-aware S3 accel fit, HW debug off",
         pll_summary="85 / 42.5 MHz, SDRAM phase 180 deg",
         clock_rate_hz=85_000_000,
         enable_hw_debug=False,
         assignments=(
-            ("OPTIMIZATION_MODE", '"AGGRESSIVE AREA"'),
+            ("OPTIMIZATION_MODE", '"HIGH PERFORMANCE EFFORT"'),
             ("ALLOW_POWER_UP_DONT_CARE", "ON"),
             ("OPTIMIZE_POWER_DURING_FITTING", "OFF"),
             ("OPTIMIZE_POWER_DURING_SYNTHESIS", "OFF"),

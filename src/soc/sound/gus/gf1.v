@@ -989,7 +989,12 @@ module gf1
 		if (clk4_chc0)
 			chan_cnt_res_l <= chan_active_match | reset_reg;
 		
-		if (clk4_chc0)
+		// Update chan_cmp_l2 on clk1 & chan_c0 (after clk4_chc0 ends) so wave_irq_clear_l3 /
+		// ramp_irq_clear_l3 (which evaluate chan_irq_match during clk4 & chan_c0 on every MCLK)
+		// compare against the current voice in wave_params_l1[2] rather than shooting through
+		// to the next voice on MCLK #2+ of clk4_chc0 (which cleared voice V-1 and left voice V's
+		// irq_pending bit permanently stuck in voice_bram, causing DMX/DOOM IRQ storms).
+		if (clk1 & chan_c0)
 			chan_cmp_l2 <= chan_cmp_l;
 		if (wave_irq_set_cond | ramp_irq_set_cond)
 			chan_irq <= chan_cmp_l2;
