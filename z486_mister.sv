@@ -119,7 +119,7 @@ module emu
 	output [31:0] DBG_REG_RDATA
 );
 
-localparam CLOCK_RATE_HZ = 90_000_000;
+localparam CLOCK_RATE_HZ = 85_000_000;
 localparam SOC_CLOCK_RATE_HZ = CLOCK_RATE_HZ / 2;
 // Native SVGA dot-clock fork runs pll_video up to 75.02 MHz (dotclk_ce requires clk_vga > dotclk)
 // and svga_linebuf shares the 90 MHz DDR3 clock domain, so keep clk_vga at clk_sys (90 MHz)
