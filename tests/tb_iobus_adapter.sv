@@ -17,6 +17,22 @@ module tb_iobus_adapter;
     wire io_write;
     wire [7:0] io_writedata;
 
+    // Model SB16 sound.v + sound_dsp.v destructive read on 0x22A:
+    // read_buffer = {0x04, 0x05} (DSP v4.05); io_read pops [15:8] <= [7:0] on edge+1,
+    // and sound.v continuously registers readdata <= read_buffer[15:8] every cycle.
+    reg [15:0] dsp_read_buf = 16'h0405;
+    reg [7:0]  sim_readdata = 8'hff;
+    always @(posedge clk) begin
+        if (!reset_n) begin
+            dsp_read_buf <= 16'h0405;
+            sim_readdata <= 8'hff;
+        end else begin
+            sim_readdata <= (io_address == 16'h022A) ? dsp_read_buf[15:8] : 8'hff;
+            if (io_read && io_address == 16'h022A)
+                dsp_read_buf[15:8] <= dsp_read_buf[7:0];
+        end
+    end
+
     iobus_adapter dut (
         .clk(clk),
         .reset_n(reset_n),
@@ -31,7 +47,7 @@ module tb_iobus_adapter;
         .io_read(io_read),
         .io_write(io_write),
         .io_writedata(io_writedata),
-        .io_readdata(8'hff),
+        .io_readdata(sim_readdata),
         .ide_address(),
         .ide_read(),
         .ide_write(),
@@ -62,7 +78,7 @@ module tb_iobus_adapter;
         previous_write <= io_write;
     end
 
-    task automatic measure_io_read(input [15:0] port, output integer cycles);
+    task automatic measure_io_read(input [15:0] port, output integer cycles, output [7:0] val);
         integer c;
         begin
             @(negedge clk);
@@ -74,6 +90,7 @@ module tb_iobus_adapter;
                 @(posedge clk);
                 c = c + 1;
             end while (!cpu_io_ready);
+            val = cpu_dout[port[1:0]*8 +: 8];
             @(negedge clk);
             cpu_io_rd = 1'b0;
             repeat (2) @(posedge clk);
@@ -81,7 +98,8 @@ module tb_iobus_adapter;
         end
     endtask
 
-    integer c_unpaced, c_joy, c_sbdsp;
+    integer c_unpaced, c_joy, c_sbdsp, c_dsp_v1, c_dsp_v2;
+    reg [7:0] v_dummy, v_dsp_maj, v_dsp_min;
 
     initial begin
         repeat (4) @(posedge clk);
@@ -101,18 +119,24 @@ module tb_iobus_adapter;
             $fatal(1, "expected two byte-write pulses, got %0d", write_count);
 
         // Unpaced port (0x80) vs ISA-paced gameport (0x201) and SB DSP status (0x22C)
-        measure_io_read(16'h0080, c_unpaced);
-        measure_io_read(16'h0201, c_joy);
-        measure_io_read(16'h022C, c_sbdsp);
+        measure_io_read(16'h0080, c_unpaced, v_dummy);
+        measure_io_read(16'h0201, c_joy, v_dummy);
+        measure_io_read(16'h022C, c_sbdsp, v_dummy);
+        measure_io_read(16'h022A, c_dsp_v1, v_dsp_maj);
+        measure_io_read(16'h022A, c_dsp_v2, v_dsp_min);
         if (c_unpaced > 6)
             $fatal(1, "unpaced port 0x80 took too long: %0d cycles", c_unpaced);
         if (c_joy < 50)
             $fatal(1, "gameport 0x201 was not ISA-paced: %0d cycles", c_joy);
         if (c_sbdsp < 50)
             $fatal(1, "SB DSP 0x22C was not ISA-paced: %0d cycles", c_sbdsp);
+        if (c_dsp_v1 < 50 || c_dsp_v2 < 50)
+            $fatal(1, "SB DSP 0x22A was not ISA-paced: %0d/%0d cycles", c_dsp_v1, c_dsp_v2);
+        if (v_dsp_maj !== 8'h04 || v_dsp_min !== 8'h05)
+            $fatal(1, "SB DSP 0x22A destructive read corrupted by pacing: got %02x.%02x, expected 04.05", v_dsp_maj, v_dsp_min);
 
-        $display("iobus_adapter test passed (0x80=%0dc, 0x201=%0dc, 0x22C=%0dc)",
-                 c_unpaced, c_joy, c_sbdsp);
+        $display("iobus_adapter test passed (0x80=%0dc, 0x201=%0dc, 0x22C=%0dc, 0x22A=%02x.%02x)",
+                 c_unpaced, c_joy, c_sbdsp, v_dsp_maj, v_dsp_min);
         $finish;
     end
 endmodule
