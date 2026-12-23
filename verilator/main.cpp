@@ -51,7 +51,7 @@ using std::string;
 using std::vector;
 namespace fs = std::filesystem;
 
-#include "../../12.386tang/verilator/scancode.h"
+#include "scancode.h"
 
 static constexpr int H_RES = 1600;
 static constexpr int V_RES = 900;
@@ -134,9 +134,12 @@ static uint64_t ddr_pre_din = 0;
 // SVGA framebuffer capture: the RTL writes the linear FB to DDR3 byte 0x3F800000+
 // (= FB_BASE {4'h3,6'b111110,...}), far above the 16MB ddram_mem, so capture it in a
 // dedicated buffer to render the image the HPS scaler would display.
-static constexpr uint64_t FB_BASE_BYTE = 0x3F800000ull;
-static constexpr size_t   FB_MEM_SIZE  = 4 * 1024 * 1024;   // 64 banks * 64KB
+static constexpr uint64_t FB_BASE_BYTE  = 0x3F800000ull;
+static constexpr size_t   FB_MEM_SIZE   = 4 * 1024 * 1024;   // 64 banks * 64KB
 static std::vector<uint8_t> fb_mem(FB_MEM_SIZE, 0);
+static constexpr uint64_t GUS_BASE_BYTE = 0x3E000000ull;
+static constexpr size_t   GUS_MEM_SIZE  = 1 * 1024 * 1024;   // 1 MB GF1 sample DRAM
+static std::vector<uint8_t> gus_mem(GUS_MEM_SIZE, 0);
 // KV260 backend simulation uses the same checkpointed DDR/packed-VGA backing
 // as ROM staging. These calls model physical DDR, not coherent cache probes.
 extern "C" uint32_t kv260_memory_read(uint32_t address) {
@@ -996,6 +999,10 @@ static void step() {
 				memory = fb_mem.data();
 				memory_size = fb_mem.size();
 				offset = byte_addr - FB_BASE_BYTE;
+			} else if (byte_addr >= GUS_BASE_BYTE && byte_addr < GUS_BASE_BYTE + GUS_MEM_SIZE) {
+				memory = gus_mem.data();
+				memory_size = gus_mem.size();
+				offset = byte_addr - GUS_BASE_BYTE;
 			} else if (byte_addr >= DDR_SHMEM_BASE &&
 			           byte_addr < DDR_SHMEM_BASE + ddram_mem.size()) {
 				memory = ddram_mem.data();
@@ -1022,6 +1029,8 @@ static void step() {
 				uint64_t a = byte_addr + static_cast<uint64_t>(i);
 				if (a >= FB_BASE_BYTE && a < FB_BASE_BYTE + FB_MEM_SIZE) {
 					fb_mem[a - FB_BASE_BYTE] = b;
+				} else if (a >= GUS_BASE_BYTE && a < GUS_BASE_BYTE + GUS_MEM_SIZE) {
+					gus_mem[a - GUS_BASE_BYTE] = b;
 				} else if (a >= DDR_SHMEM_BASE && (a - DDR_SHMEM_BASE) < ddram_mem.size()) {
 					ddram_mem[a - DDR_SHMEM_BASE] = b;
 				}

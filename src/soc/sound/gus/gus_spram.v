@@ -12,6 +12,25 @@ module spram #(parameter addr_width = 8, parameter data_width = 8)
 	output [data_width-1:0] q
 );
 
+`ifdef VERILATOR
+reg [data_width-1:0] mem [0:(1 << addr_width)-1];
+reg [data_width-1:0] q_r;
+integer k;
+initial begin
+	for (k = 0; k < (1 << addr_width); k = k + 1)
+		mem[k] = {data_width{1'b0}};
+	q_r = {data_width{1'b0}};
+end
+always @(posedge clock) begin
+	if (wren) begin
+		mem[address] <= data;
+		q_r          <= data;
+	end else begin
+		q_r          <= mem[address];
+	end
+end
+assign q = q_r;
+`else
 altsyncram #(
 	.clock_enable_input_a          ("BYPASS"),
 	.clock_enable_output_a         ("BYPASS"),
@@ -51,5 +70,6 @@ altsyncram #(
 	.rden_b         (1'b1),
 	.wren_b         (1'b0)
 );
+`endif
 
 endmodule

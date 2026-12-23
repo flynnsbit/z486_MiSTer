@@ -4,6 +4,8 @@ VERILATOR_BUILD_JOBS ?= 8
 SIM_OPT_LEVEL ?= -O2
 SIM_CLOCK_HZ ?= 20000000
 ENABLE_X87 ?= 1
+ENABLE_GUS ?= 0
+SPLIT_SOC_CLK ?= 1
 MISTERFS_MAIN ?= ../../Main_MiSTer
 ifneq ($(wildcard $(MISTERFS_MAIN)/support/x86/x86_share.cpp),)
 MISTERFS_HOST_SOURCES := misterfs_host.cpp $(abspath $(MISTERFS_MAIN))/support/x86/x86_share.cpp
@@ -21,7 +23,7 @@ SDL_LIBS=$(shell sdl2-config --libs)
 PNG_CFLAGS=$(shell pkg-config --cflags libpng)
 PNG_LIBS=$(shell pkg-config --libs libpng)
 VERILATOR_X_FLAGS ?=
-VERILATOR_FLAGS = +1800-2017ext+sv --trace-fst --trace-structs --savable --top-module z486_mister_sim --Mdir $(OBJ_DIR) -GCLOCK_RATE_HZ=$(SIM_CLOCK_HZ) -GENABLE_X87=$(ENABLE_X87) --cc --exe $(VERILATOR_X_FLAGS) -CFLAGS "$(MISTERFS_HOST_FLAGS) $(SDL_CFLAGS) $(PNG_CFLAGS) $(SIM_OPT_LEVEL) $(SIM_ARCH_FLAGS) -DSIM_SYSTEM_CLOCK_HZ=$(SIM_CLOCK_HZ) -DSIM_ENABLE_X87=$(ENABLE_X87) -std=c++17 -pthread" -LDFLAGS "$(SDL_LIBS) $(PNG_LIBS) -pthread $(abspath $(COSIM_LIB)) -lm" -Wno-WIDTH -Wno-PINMISSING -Wno-COMBDLY -Wno-TIMESCALEMOD -Wno-IMPLICITSTATIC -Wno-CASEOVERLAP -Wno-CASEINCOMPLETE -Wno-UNOPTFLAT -Wno-REALCVT -Wno-ASCRANGE -Wno-MULTIDRIVEN -Wno-LATCH -Wno-BLKANDNBLK -DZ486_ALTERA_ALU=1 -DZ486_COSIM=1 -DZ486_ROM_DIR='"$(abspath $(DZ))"'
+VERILATOR_FLAGS = +1800-2017ext+sv --trace-fst --trace-structs --savable --top-module z486_mister_sim --Mdir $(OBJ_DIR) -GCLOCK_RATE_HZ=$(SIM_CLOCK_HZ) -GENABLE_X87=$(ENABLE_X87) -GENABLE_GUS=$(ENABLE_GUS) -GSPLIT_SOC_CLK=$(SPLIT_SOC_CLK) --cc --exe $(VERILATOR_X_FLAGS) -CFLAGS "$(MISTERFS_HOST_FLAGS) $(SDL_CFLAGS) $(PNG_CFLAGS) $(SIM_OPT_LEVEL) $(SIM_ARCH_FLAGS) -DSIM_SYSTEM_CLOCK_HZ=$(SIM_CLOCK_HZ) -DSIM_ENABLE_X87=$(ENABLE_X87) -std=c++17 -pthread" -LDFLAGS "$(SDL_LIBS) $(PNG_LIBS) -pthread $(abspath $(COSIM_LIB)) -lm" -Wno-WIDTH -Wno-PINMISSING -Wno-COMBDLY -Wno-TIMESCALEMOD -Wno-IMPLICITSTATIC -Wno-CASEOVERLAP -Wno-CASEINCOMPLETE -Wno-UNOPTFLAT -Wno-REALCVT -Wno-ASCRANGE -Wno-MULTIDRIVEN -Wno-LATCH -Wno-BLKANDNBLK -DZ486_ALTERA_ALU=1 -DZ486_COSIM=1 -DZ486_ROM_DIR='"$(abspath $(DZ))"'
 VERILATOR_INCLUDE = -I../src -I../src/z486 -I../src/z486/x87
 
 D=../src
@@ -52,6 +54,7 @@ SOURCES = $(EXTRA_SOURCES) \
 		  $(D)/common/ps2_device.v $(D)/common/simple_mult.v $(D)/common/uart_tx_V2.v $(D)/common/synchronizer.sv \
 		  $(D)/common/cdc_vector_handshake_continuous.sv \
 		  $(D)/soc/sound/sound.v $(D)/soc/sound/sound_dsp.v $(D)/soc/sound/saa1099.sv \
+		  $(D)/soc/sound/gus/gus.sv $(D)/soc/sound/gus/gf1.v $(D)/soc/sound/gus/gus_ddr.sv $(D)/soc/sound/gus/gus_spram.v \
 		  $(D)/soc/sound/opl3/afifo.v $(D)/soc/sound/opl3/opl3_pkg.sv \
 		  $(D)/soc/sound/opl3/phase_generator.sv $(D)/soc/sound/opl3/mem_simple_dual_port.sv $(D)/soc/sound/opl3/calc_envelope_shift.sv \
 		  $(D)/soc/sound/opl3/operator.sv $(D)/soc/sound/opl3/calc_phase_inc.sv $(D)/soc/sound/opl3/opl3_exp_lut.sv \

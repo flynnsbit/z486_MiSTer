@@ -159,6 +159,8 @@ module z486_mister_sim (
 parameter [27:0] CLOCK_RATE_HZ = 28'd20_000_000;
 parameter ENABLE_X87 = 1'b1;
 parameter ENABLE_SHARED_MAILBOX = 1'b1;
+parameter bit ENABLE_GUS = 1'b0;
+parameter bit SPLIT_SOC_CLK = 1'b1;
 
 wire        software_reset;
 reg  [7:0]  software_reset_count;
@@ -475,7 +477,7 @@ split_sdram_backend #(
 wire sim_s3_hgc_en, sim_s3_32bpp;
 system #(
 	.SYS_FREQ(CLOCK_RATE_HZ),
-	.SPLIT_SOC_CLK(1'b1),
+	.SPLIT_SOC_CLK(SPLIT_SOC_CLK),
 	.DCACHE_SET_BITS(8),
 `ifdef Z486_WB_SIM
 	.DCACHE_LINE_WRAP(1'b0), // whole aligned lines
@@ -486,8 +488,8 @@ system #(
 	.ENABLE_X87(ENABLE_X87),
 	.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX),
 	.ENABLE_CMS(1'b0),
-	.ENABLE_GUS(1'b0),
-	.ENABLE_S3_ACCEL(1'b1),
+	.ENABLE_GUS(ENABLE_GUS),
+	.ENABLE_S3_ACCEL(!ENABLE_GUS),
 `ifdef Z486_VOODOO
 	.ENABLE_VOODOO(1'b1)
 `else
@@ -495,7 +497,7 @@ system #(
 `endif
 ) system_i (
 	.clk_sys             (clk_sys),
-	.clk_soc             (clk_soc),
+	.clk_soc             (SPLIT_SOC_CLK ? clk_soc : clk_sys),
 	.clk_vga             (clk_sys),
 	.reset               (core_reset),
 	.hps_apply_reset     (status[0]),
@@ -676,7 +678,7 @@ system #(
 	.video_fb_bpp        (sim_s3_32bpp ? 2'd3 : (fb_flags[1:0] == 2'd3) ? 2'd2 : (fb_flags[1:0] == 2'd2) ? 2'd1 : 2'd0),
 	.video_s3_hgc_en     (sim_s3_hgc_en),
 	.video_s3_32bpp      (sim_s3_32bpp),
-	.gus_enable          (1'b0),
+	.gus_enable          (ENABLE_GUS),
 	.video_scanline_req  (1'b0),
 	.video_scanline_ready(),
 	.video_scanline_frame_start(1'b0),

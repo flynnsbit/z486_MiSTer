@@ -1442,10 +1442,14 @@ generate if (ENABLE_GUS) begin : g_gus
 	assign sample_gus_l = gus_on ? gus_audio_l : 16'd0;
 	assign sample_gus_r = gus_on ? gus_audio_r : 16'd0;
 
-	gus #(.CLK_RATE(SOC_FREQ)) gus
+	// Keep GF1 on clk_sys (90 MHz, 1:1 with gus_ddr): at 45 MHz clk_soc, gus.sv's ~spaced
+	// catch-up rate caps at 22.5 MHz (only 4.44 clk_soc cycles headroom per 16-edge voice slot),
+	// so realistic HPS DDR3 misses (8-15 clk_soc) saturate owed=255 and starve DOOM's DMX DMA/IRQs.
+	// At 90 MHz clk_sys, catch-up reaches 45 MHz (40.9 clk_sys headroom per slot), matching 20261221.
+	gus #(.CLK_RATE(SYS_FREQ)) gus
 	(
-		.clk           (clk_soc),
-		.reset         (rst_soc[12] | ~gus_on),
+		.clk           (clk_sys),
+		.reset         (rst[12] | ~gus_on),
 		.enable        (gus_on & boot_done),
 		.io_address8   (iobus_address[8]),
 		.io_address    (iobus_address[3:0]),
@@ -1453,12 +1457,12 @@ generate if (ENABLE_GUS) begin : g_gus
 		.readdata      (gus_readdata),
 		.gus_cs        (gus_cs),
 		.fm_cs         (fm_cs & gus_on),
-		.write         (iobus_write),
-		.read          (iobus_read),
+		.write         (SPLIT_SOC_CLK ? (iobus_write & ~soc_ph) : iobus_write),
+		.read          (SPLIT_SOC_CLK ? (iobus_read  & ~soc_ph) : iobus_read),
 		.io_wait       (gus_wait),
 		.dma_req       (dma_gus_req),
-		.dma_ack       (dma_gus_ack),
-		.dma_tc        (dma_gus_tc),
+		.dma_ack       (SPLIT_SOC_CLK ? (dma_gus_ack & soc_ph) : dma_gus_ack),
+		.dma_tc        (SPLIT_SOC_CLK ? (dma_gus_tc  & soc_ph) : dma_gus_tc),
 		.dma_readdata  (dma_gus_readdata),
 		.dma_writedata (dma_gus_writedata),
 		.irq           (gus_irq),
@@ -1479,7 +1483,7 @@ generate if (ENABLE_GUS) begin : g_gus
 	(
 		.clk            (clk_sys),
 		.reset          (reset | ~boot_done | ~gus_on),
-		.soc_ph         (soc_ph),
+		.soc_ph         (1'b1),
 		.mem_req        (gus_mem_req),
 		.mem_we         (gus_mem_we),
 		.mem_word       (gus_mem_word),
