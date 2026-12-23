@@ -2,7 +2,7 @@
   "db_id": "flynnsbit/exodos",
   "db_url": "https://raw.githubusercontent.com/flynnsbit/z486_MiSTer/exodos-native/downloader/exodos.json.zip",
   "base_files_url": "",
-  "timestamp": 1797971698,
+  "timestamp": 1798000706,
   "v": 1,
   "folders": {
     "_Computer": {},
@@ -10,16 +10,16 @@
     "games/Z486": {}
   },
   "files": {
-    "_Computer/eXoDOS_20261221.rbf": {
-      "hash": "c0e6a51e07be73912ef37b0bd7e1f367",
-      "size": 4506644,
-      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261222-exodos-preview/eXoDOS_20261221.rbf",
+    "_Computer/eXoDOS_20261222.rbf": {
+      "hash": "dd13cd33c58a8ea8b5cc7325623c4025",
+      "size": 4530812,
+      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261222-exodos-preview/eXoDOS_20261222.rbf",
       "reboot": false
     },
-    "_Computer/eXoWin3x_20261221.rbf": {
-      "hash": "b7c487d64e18d1e60487ae169a440dbb",
-      "size": 4547680,
-      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261222-exodos-preview/eXoWin3x_20261221.rbf",
+    "_Computer/eXoWin3x_20261222.rbf": {
+      "hash": "f3841bae61d49d5ff1d7cf1b01655aae",
+      "size": 4544676,
+      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261222-exodos-preview/eXoWin3x_20261222.rbf",
       "reboot": false
     },
     "MiSTer_exo": {
@@ -60,7 +60,7 @@
       "overwrite": false
     },
     "games/Z486/boot1.rom": {
-      "hash": "d7bc6e0584c7466407c399b495dab25c",
+      "hash": "4167d7806d036df1ec3aaea836f5c5df",
       "size": 32768,
       "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261222-exodos-preview/boot1.rom",
       "reboot": false,
