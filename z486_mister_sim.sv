@@ -501,6 +501,8 @@ system #(
 	.clk_vga             (clk_sys),
 	.reset               (core_reset),
 	.hps_apply_reset     (status[0]),
+	.osd_pause           (1'b0),
+	.osd_pause_soc       (1'b0),
 	.software_reset      (software_reset),
 	.clock_rate          (CLOCK_RATE_HZ),
 	.clock_rate_vga      (CLOCK_RATE_HZ),

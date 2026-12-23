@@ -32,6 +32,7 @@ module pit
 (
 	input               clk,
 	input               rst_n,
+	input               pause,
 
 	output              irq,
 
@@ -58,6 +59,8 @@ reg ce_system_counter;
 always @(posedge clk) begin
     if (!rst_n) begin
         sum <= 32'd0;
+        ce_system_counter <= 1'b0;
+    end else if (pause) begin
         ce_system_counter <= 1'b0;
     end else begin
         {ce_system_counter, sum} <= {1'b0, sum} + {1'b0, INCREMENT};
