@@ -122,7 +122,7 @@ endfunction
 // SDRAM path: pass through when not VGA/LFB/shared region and no VGA read/shared op owns cpu_dout
 wire mem_path_busy = (state == VGA_READ) || (state == FB_READ) || (state == FB_READ_WAIT) ||
                      (state == UNMAPPED_READ) || (state == SHARED_DROP) || (state == S3_MMIO_RD) ||
-                     ((state == FB_WRITE) && fb_shared);
+                     (state == LFB_RC_HIT) || ((state == FB_WRITE) && fb_shared);
 
 assign mem_addr       = cpu_addr;
 assign mem_din        = cpu_din;
@@ -182,6 +182,7 @@ localparam FB_READ_WAIT = 5;   // await read data
 localparam UNMAPPED_READ = 6;
 localparam SHARED_DROP = 7;
 localparam S3_MMIO_RD = 8;
+localparam LFB_RC_HIT = 9;
 
 // DDR3 framebuffer write: assert WE while in FB_WRITE (after optional 1-cycle 64-bit combine).
 assign fb_ddram_we       = (state == FB_WRITE) && !fb_wr_hold;
@@ -450,9 +451,10 @@ always @(posedge clk) begin
                     vga_accepted <= 1;
                     fb_linear <= 1;
                     if (lfb_rc_valid && (lfb_rc_addr == lfb_qaddr)) begin
+                        // bus_unit (20261222) requires memory reads to assert resp_valid on the cycle AFTER ready.
                         vga_dout <= cpu_addr[2] ? lfb_rc_data[63:32] : lfb_rc_data[31:0];
-                        vga_dout_ready <= 1;
-                        vga_busy <= 0;
+                        vga_busy <= 1;
+                        state <= LFB_RC_HIT;
                     end else begin
                         vga_busy <= 1;
                         fb_ddram_addr <= lfb_qaddr;
@@ -465,10 +467,9 @@ always @(posedge clk) begin
                     fb_linear <= 0;
                     if (vga_fb_en) begin
                         if (vga_rd_seg[6]) begin
-                            // Bank >= 64 (>= 4 MB VRAM): return 0xFF (unpopulated DRAM, matches real S3)
-                            vga_dout <= 32'hFFFF_FFFF;
-                            vga_dout_ready <= 1;
-                            vga_busy <= 0;
+                            // Bank >= 64 (>= 4 MB VRAM): return 0xFF one cycle after accept (bus_unit protocol).
+                            vga_bcnt <= 3'd1;
+                            state <= UNMAPPED_READ;
                         end else begin
                             // SVGA: read back from the DDR3 framebuffer (banked by vga_rd_seg)
                             state <= FB_READ;
@@ -589,6 +590,11 @@ always @(posedge clk) begin
                     state          <= IDLE;
                     vga_busy       <= 0;
                 end
+            end
+            LFB_RC_HIT: begin
+                vga_dout_ready <= 1;
+                state          <= IDLE;
+                vga_busy       <= 0;
             end
             VGA_READ:
                 if (soc_ph && !vga_read) begin
