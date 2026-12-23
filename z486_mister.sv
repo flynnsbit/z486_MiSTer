@@ -181,6 +181,7 @@ localparam CONF_STR = {
 	"P2O[96],L1 Cache,On,Off;",
 	"P2O[97],x87 FPU,On,Off (at reset);",
 	"P2O[95],CPU Pipeline,Fast,Compatible;",
+	"P2O[101],Pause in OSD,On,Off;",
 	"P2-;",
 	"P2O[116:115],Video Card,ET4000AX,S3 Trio64,S3 Vision864,Standard VGA;",
 	"P2FC5,ROMBINVBI,VGA BIOS (boot1),30100000;",
@@ -945,6 +946,19 @@ split_sdram_backend #(
 	.sdram_cke(SDRAM_CKE)
 );
 
+// Clean hardware pause while MiSTer OSD menu is open (default On: ~status[101]).
+// Synchronized per clock domain; VGA scanout and hps_io/IDE stay live behind the OSD.
+wire osd_pause_raw = OSD_STATUS & ~status[101];
+reg [1:0] osd_pause_sys_sync   = 2'b00;
+reg [1:0] osd_pause_soc_sync   = 2'b00;
+reg [1:0] osd_pause_audio_sync = 2'b00;
+always @(posedge clk_cpu)   osd_pause_sys_sync   <= {osd_pause_sys_sync[0],   osd_pause_raw};
+always @(posedge clk_soc)   osd_pause_soc_sync   <= {osd_pause_soc_sync[0],   osd_pause_raw};
+always @(posedge CLK_AUDIO) osd_pause_audio_sync <= {osd_pause_audio_sync[0], osd_pause_raw};
+wire osd_pause_sys   = osd_pause_sys_sync[1];
+wire osd_pause_soc   = osd_pause_soc_sync[1];
+wire osd_pause_audio = osd_pause_audio_sync[1];
+
 system #(
 	.SYS_FREQ(CLOCK_RATE_HZ),
 	.SPLIT_SOC_CLK(1'b1),
@@ -965,6 +979,8 @@ system #(
 	.clk_vga             (clk_vga),
 	.reset               (reset_sync_r[2]),
 	.hps_apply_reset     (status[0]),
+	.osd_pause           (osd_pause_sys),
+	.osd_pause_soc       (osd_pause_soc),
 	.software_reset      (core_soft_reset_req),
 	.clock_rate          (CLOCK_RATE_HZ),
 	.clock_rate_vga      (VGA_CLOCK_RATE_HZ),
@@ -1605,8 +1621,8 @@ assign LED_POWER     = {1'b1, core_bios_loaded};
 assign LED_DISK      = {1'b1, core_first_instruction};
 assign BUTTONS       = {core_soft_reset_req, 1'b0};
 
-assign AUDIO_L       = core_audio_l;
-assign AUDIO_R       = core_audio_r;
+assign AUDIO_L       = osd_pause_audio ? 16'd0 : core_audio_l;
+assign AUDIO_R       = osd_pause_audio ? 16'd0 : core_audio_r;
 assign AUDIO_S       = 1'b1;
 assign AUDIO_MIX     = status[44:43];
 
