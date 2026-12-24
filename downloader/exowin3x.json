@@ -2,7 +2,7 @@
   "db_id": "flynnsbit/exowin3x",
   "db_url": "https://raw.githubusercontent.com/flynnsbit/z486_MiSTer/exodos-win3x-s3accel/downloader/exowin3x.json.zip",
   "base_files_url": "",
-  "timestamp": 1797907806,
+  "timestamp": 1798082740,
   "v": 1,
   "folders": {
     "_Computer": {},
@@ -10,41 +10,53 @@
     "games/Z486": {}
   },
   "files": {
-    "_Computer/eXoWin3x_20261221.rbf": {
-      "hash": "b7c487d64e18d1e60487ae169a440dbb",
-      "size": 4547680,
-      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261221-exowin3x/eXoWin3x_20261221.rbf",
+    "_Computer/eXoWin3x_20261223.rbf": {
+      "hash": "847701817d6ffa6f397f3a6f811e97d0",
+      "size": 4553404,
+      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261223/eXoWin3x_20261223.rbf",
+      "reboot": false
+    },
+    "MiSTer_exo": {
+      "hash": "157cdadedcae18366e55014e2aa2e379",
+      "size": 1789024,
+      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261223/MiSTer_exo",
       "reboot": false
     },
     "MiSTer_exowin3x": {
-      "hash": "8bfd0ca7b3d40e9871552d276df754e1",
-      "size": 1649744,
-      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261221-exowin3x/MiSTer_exowin3x",
+      "hash": "157cdadedcae18366e55014e2aa2e379",
+      "size": 1789024,
+      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261223/MiSTer_exowin3x",
       "reboot": false
     },
     "games/Z486/exowin3x_base.zip": {
-      "hash": "2a88fc7b6c02ac8bbe0eac6ce5ef3222",
-      "size": 386994,
-      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261221-exowin3x/exowin3x_base.zip",
+      "hash": "67a311a2f7eb5dcd96fa2fc303a7f7f9",
+      "size": 382360,
+      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261223/exowin3x_base.zip",
+      "reboot": false
+    },
+    "games/Z486/s3-trio64.rom": {
+      "hash": "fbc57ef320053c50d9034ef493abda4d",
+      "size": 32768,
+      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261223/s3-trio64.rom",
       "reboot": false
     },
     "games/Z486/s3-vision864.rom": {
       "hash": "d7bc6e0584c7466407c399b495dab25c",
       "size": 32768,
-      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261221-exowin3x/s3-vision864.rom",
+      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261223/s3-vision864.rom",
       "reboot": false
     },
     "games/Z486/boot0.rom": {
       "hash": "43cd13807709f3957f8003890eb4b1dc",
       "size": 65536,
-      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261221-exowin3x/boot0.rom",
+      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261223/boot0.rom",
       "reboot": false,
       "overwrite": false
     },
     "games/Z486/boot1.rom": {
-      "hash": "d7bc6e0584c7466407c399b495dab25c",
+      "hash": "4167d7806d036df1ec3aaea836f5c5df",
       "size": 32768,
-      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261221-exowin3x/boot1.rom",
+      "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261223/boot1.rom",
       "reboot": false,
       "overwrite": false
     }
