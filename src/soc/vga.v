@@ -645,7 +645,7 @@ reg [7:0] s3_lock1, s3_lock2;
 wire s3_u1 = (s3_lock1 == 8'h48);
 wire s3_u2 = (s3_lock2[7] && s3_lock2[5]); // 0xA0 or 0xA5
 reg [7:0] s3_cr31, s3_cr35, s3_cr36, s3_cr37;
-reg [7:0] s3_cr45, s3_cr50, s3_cr51, s3_cr53, s3_cr55, s3_cr58, s3_cr59, s3_cr5a, s3_cr5d, s3_cr5e, s3_cr67;
+reg [7:0] s3_cr42, s3_cr45, s3_cr50, s3_cr51, s3_cr53, s3_cr55, s3_cr58, s3_cr59, s3_cr5a, s3_cr5d, s3_cr5e, s3_cr67;
 reg [10:0] s3_hgc_orgx_r, s3_hgc_orgy_r;
 reg [11:0] s3_hgc_start_r;
 reg  [5:0] s3_hgc_posx_r, s3_hgc_posy_r;
@@ -662,6 +662,7 @@ always @(posedge clk_sys) begin
 		s3_cr35  <= 8'h00;
 		s3_cr36  <= 8'h1A; // 4 MB DRAM (000), VLB bus (10), 1-cycle FPM/EDO
 		s3_cr37  <= 8'hFB;
+		s3_cr42  <= 8'h00;
 		s3_cr45  <= 8'h00;
 		s3_cr50  <= 8'h00;
 		s3_cr51  <= 8'h00;
@@ -697,6 +698,7 @@ always @(posedge clk_sys) begin
 					7'h35: begin s3_cr35 <= io_writedata & 8'hF0; s3_bank[3:0] <= io_writedata[3:0]; end
 					7'h36: s3_cr36 <= io_writedata;
 					7'h37: s3_cr37 <= io_writedata;
+					7'h42: s3_cr42 <= io_writedata;
 					7'h45: s3_cr45 <= io_writedata;
 					7'h46: s3_hgc_orgx_r[10:8]  <= io_writedata[2:0];
 					7'h47: s3_hgc_orgx_r[7:0]   <= io_writedata;
@@ -917,6 +919,7 @@ always @(*) begin
 		7'h38: host_io_read_crtc = is_s3 ? s3_lock1 : 8'h00;
 		7'h39: host_io_read_crtc = is_s3 ? s3_lock2 : 8'h00;
 		7'h3f: host_io_read_crtc = is_s3 ? s3_cr_ram_q : (is_et4k ? crtc_reg3f : 8'h00);
+		7'h42: host_io_read_crtc = is_s3 ? s3_cr42 : 8'h00;
 		7'h45: host_io_read_crtc = is_s3 ? (s3_cr45 | 8'hA0) : 8'h00;
 		7'h46: host_io_read_crtc = is_s3 ? {5'd0, s3_hgc_orgx_r[10:8]} : 8'h00;
 		7'h47: host_io_read_crtc = is_s3 ? s3_hgc_orgx_r[7:0] : 8'h00;
@@ -1092,7 +1095,7 @@ end
 reg [5:0] seg_rd, seg_wr;
 always @(posedge clk_sys) begin
 	if(~rst_n) {seg_rd, seg_wr} <= 0;
-	else if(io_c_write && io_address == 'hD) {seg_rd[3:0], seg_wr[3:0]} <= io_writedata;
+	else if(is_et4k && io_c_write && io_address == 'hD) {seg_rd[3:0], seg_wr[3:0]} <= io_writedata;
 	// Port 3CB holds segment bits 5:4 (ET4000/W32 register). The BIOS reports 2 MB of
 	// video memory (from CRTC 37h), so bit 4 of each segment is needed to reach the
 	// second megabyte; bit 5 is not implemented and reads as 0. A chip detector writes
@@ -1100,7 +1103,7 @@ always @(posedge clk_sys) begin
 	// card still identifies as the AX (see the read mux). Reads must return the
 	// implemented bits: the VGA BIOS read-modify-writes this port on mode set and in
 	// its window-set function, and a fixed FF or 00 there corrupted the other window.
-	else if(io_c_write && io_address == 'hB) {seg_rd[5:4], seg_wr[5:4]} <= {1'b0, io_writedata[4], 1'b0, io_writedata[0]};
+	else if(is_et4k && io_c_write && io_address == 'hB) {seg_rd[5:4], seg_wr[5:4]} <= {1'b0, io_writedata[4], 1'b0, io_writedata[0]};
 end
 
 //------------------------------------------------------------------------------ graphics controller io
@@ -1247,8 +1250,8 @@ always @(posedge clk_sys) if(attrib_io_write && attrib_io_index == 5'h14) attrib
 
 reg [7:0] attrib_reg16, attrib_reg17;
 
-always @(posedge clk_sys) if(~rst_n) attrib_reg16 <= 8'd0; else if(attrib_io_write && attrib_io_index == 5'h16) attrib_reg16 <= io_writedata[7:0]; // Miscellaneous
-always @(posedge clk_sys) if(~rst_n) attrib_reg17 <= 8'd0; else if(attrib_io_write && attrib_io_index == 5'h17) attrib_reg17 <= io_writedata[7:0]; // Miscellaneous 1
+always @(posedge clk_sys) if(~rst_n) attrib_reg16 <= 8'd0; else if(is_et4k && attrib_io_write && attrib_io_index == 5'h16) attrib_reg16 <= io_writedata[7:0]; // Miscellaneous
+always @(posedge clk_sys) if(~rst_n) attrib_reg17 <= 8'd0; else if(is_et4k && attrib_io_write && attrib_io_index == 5'h17) attrib_reg17 <= io_writedata[7:0]; // Miscellaneous 1
 
 //------------------------------------------------------------------------------ attribute controller data read
 
@@ -1259,8 +1262,8 @@ wire [7:0] host_io_read_attrib =
 	(attrib_io_index == 5'h12)?     { 4'd0, attrib_mask } :
 	(attrib_io_index == 5'h13)?     { 4'd0, attrib_panning_value } :
 	(attrib_io_index == 5'h14)?     { 4'd0, attrib_color_bit7_6_value, attrib_color_bit5_4_value } :
-	(attrib_io_index == 5'h16)?     attrib_reg16 :
-	(attrib_io_index == 5'h17)?     attrib_reg17 :
+	(is_et4k && attrib_io_index == 5'h16)? attrib_reg16 :
+	(is_et4k && attrib_io_index == 5'h17)? attrib_reg17 :
 	                                8'h00;
 
 //------------------------------------------------------------------------------ dac
@@ -1425,8 +1428,13 @@ wire host_memory_out_of_bounds = |((mem_address[16:15] ^ graph_system_memory) & 
 
 wire [16:0] host_address_reduced = { ~host_memory_out_of_bounds_mask & mem_address[16:15], mem_address[14:0] };
 
+wire [1:0] host_chain4_seg =
+	is_s3   ? s3_bank[1:0] :
+	is_et4k ? (host_write ? seg_wr[1:0] : seg_rd[1:0]) :
+	          2'd0;
+
 wire [15:0] host_address =
-	(seq_access_chain4)             ? { host_address_reduced[15:2], host_write ? seg_wr[1:0] : seg_rd[1:0] } : // segment select allows bank switching (4 banks) when 4 x 64kb plane RAM is active (used by e.g. Alien Carnage)
+	(seq_access_chain4)             ? { host_address_reduced[15:2], host_chain4_seg } : // segment select allows bank switching (4 banks) when 4 x 64kb plane RAM is active (used by e.g. Alien Carnage)
 	(~seq_access_odd_even_disabled) ? { host_address_reduced[15:1], ~general_odd_even_page } :                 // general_odd_even_page selects the 1=upper/0=lower 64kb page of memory when in odd/even mode
 	                                  host_address_reduced[15:0];
 
@@ -2101,12 +2109,26 @@ assign scanline_height = vertical_doublescan ? {1'b0, vga_height[10:1]} :
 localparam [2:0] VGA_H_TOTAL_EXTRA = 3'd4; // +5 = +4 zero-based
 localparam [0:0] VGA_V_TOTAL_EXTRA = 1'd1; // +2 = +1 zero-based
 
+// S3 Trio64 / Vision864 interlaced SVGA modes (CR42[5]=1, e.g. VBE 0x105 1024x768 on Trio64 BIOS)
+// program half-height field CRTC registers (VDE=383, VT=407) while software writes a full linear
+// progressive framebuffer at normal CR13 stride. Deinterlace cleanly to progressive frame timing.
+wire s3_svga_active = is_s3 && attrib_graphic_mode && (s3_cr31[3] || s3_cr58[4] || s3_cr53[4]) &&
+                      (s3_cr31[3] || seq_access_chain4 || attrib_pelclock_div2 || (s3_color_depth != 2'd0)) &&
+                      ((crtc_horizontal_display_size >= 9'd79) || (crtc_vertical_display_size >= 11'd399) || (s3_color_depth != 2'd0));
+wire s3_interlace = is_s3 && s3_cr42[5] && s3_svga_active && (crtc_vertical_total < 11'd512);
+wire [10:0] v_tot_eff  = s3_interlace ? {crtc_vertical_total[9:0],          1'b1} : crtc_vertical_total;
+wire [10:0] v_disp_eff = s3_interlace ? {crtc_vertical_display_size[9:0],   1'b1} : crtc_vertical_display_size;
+wire [10:0] v_bs_eff   = s3_interlace ? {crtc_vertical_blanking_start[9:0], 1'b0} : crtc_vertical_blanking_start;
+wire  [7:0] v_be_eff   = s3_interlace ? {crtc_vertical_blanking_end[6:0],   1'b0} : crtc_vertical_blanking_end;
+wire [10:0] v_rs_eff   = s3_interlace ? {crtc_vertical_retrace_start[9:0],  1'b0} : crtc_vertical_retrace_start;
+wire  [3:0] v_re_eff   = s3_interlace ? {crtc_vertical_retrace_end[2:0],    1'b0} : crtc_vertical_retrace_end;
+
 reg  [3:0] dot_cnt;
 reg  [8:0] horiz_cnt;
 reg [10:0] vert_cnt;
 
 wire  [8:0] horiz_total    = crtc_horizontal_total + VGA_H_TOTAL_EXTRA;
-wire [10:0] vert_total_crtc = crtc_vertical_total  + VGA_V_TOTAL_EXTRA;
+wire [10:0] vert_total_crtc = v_tot_eff            + VGA_V_TOTAL_EXTRA;
 // TV output: a 449-row (70 Hz) frame is padded with blank overscan rows to 524 rows,
 // 60.05 Hz at the unchanged 31.47 kHz line rate, so the 15 kHz raster made from it
 // has 262 lines and a TV locks to it. Every programmed event (display end, blanking,
@@ -2117,14 +2139,14 @@ wire [10:0] vert_total_crtc = crtc_vertical_total  + VGA_V_TOTAL_EXTRA;
 // physical line. Only the legacy raster (not the framebuffer fetcher) and only pictures
 // under 460 lines; the 480-line modes fill a TV frame as they are. The padding above
 // counts the inserted lines so the frame still ends at 524 rows where there is room.
-wire        vz_active = vga_vzoom && (crtc_vertical_display_size < 11'd460);
+wire        vz_active = vga_vzoom && (v_disp_eff < 11'd460);
 // For the framebuffer fetcher, which requests raster line n+2 at the end of line n:
 // does line n+2 repeat line n+1? Evaluated during line n from the same state the
 // scanline counter uses at this line's hsync (the display end, where the fetcher
 // looks, comes before the hsync).
 wire        vz_rep_next   = vz_active && vde && ~vz_rep && (vz_cnt == 3'd4);                 // n+1 repeats n
 wire  [2:0] vz_cnt_next   = (vz_cnt == 3'd4 || ~vde) ? 3'd0 : vz_cnt + 1'd1;                    // vz_cnt during n+1
-wire        vde_next      = (vert_cnt + 1'd1) <= crtc_vertical_display_size;
+wire        vde_next      = (vert_cnt + 1'd1) <= v_disp_eff;
 assign      vga_lf_rep2   = vz_active && ~vz_rep_next && vde_next && (vz_cnt_next == 3'd4);   // n+2 repeats n+1
 reg         vz_rep;        // the physical line in progress repeats the previous scanline
 reg   [2:0] vz_cnt;        // display scanlines mod 5
@@ -2140,22 +2162,22 @@ wire [10:0] vert_total     = (vga_vstretch && (vert_par_even == vga_vodd)) ? ver
 // blanked, overscan rows included: the TV stage centres the picture from the run of lines
 // with DE, and the bottom overscan rows would otherwise start that run 75 padding rows
 // too early. Guarded so a retrace programmed inside the display area cannot cut the picture.
-wire        vert_stretch   = vga_tvmode && (vert_cnt >= crtc_vertical_retrace_start) && (vert_cnt > crtc_vertical_display_size);
+wire        vert_stretch   = vga_tvmode && (vert_cnt >= v_rs_eff) && (vert_cnt > v_disp_eff);
 
 wire hde = horiz_cnt < crtc_horizontal_display_size;
-wire vde = vert_cnt <= crtc_vertical_display_size;
+wire vde = vert_cnt <= v_disp_eff;
 
 wire hbs = horiz_cnt      == crtc_horizontal_blanking_start;
 wire hbe = horiz_cnt[5:0] == crtc_horizontal_blanking_end;
-wire vbs = vert_cnt       == crtc_vertical_blanking_start;
-wire vbe = vert_cnt[7:0]  == crtc_vertical_blanking_end;
+wire vbs = vert_cnt       == v_bs_eff;
+wire vbe = vert_cnt[7:0]  == v_be_eff;
 reg [8:0] crtc_hrs_line;
 reg [1:0] crtc_hrskew_line;
 reg [4:0] crtc_hre_line;
 wire hss = horiz_cnt      == crtc_hrs_line + crtc_hrskew_line;
 wire hse = horiz_cnt[4:0] == crtc_hre_line + crtc_hrskew_line;
-wire vss = vert_cnt       == crtc_vertical_retrace_start;
-wire vse = vert_cnt[3:0]  == crtc_vertical_retrace_end;
+wire vss = vert_cnt       == v_rs_eff;
+wire vse = vert_cnt[3:0]  == v_re_eff;
 
 wire horiz_2nd_to_last_cnt = (horiz_cnt == horiz_total - 1'd1);
 wire horiz_last_cnt        = (horiz_cnt == horiz_total);
@@ -2250,13 +2272,13 @@ wire native_horiz_last = native_horiz_cnt == horiz_total;
 wire native_vert_last = native_vert_cnt == vert_total;
 wire native_hss = native_horiz_cnt ==
 	(crtc_horizontal_retrace_start + crtc_horizontal_retrace_skew);
-wire native_vss = native_vert_cnt == crtc_vertical_retrace_start;
-wire native_vse = native_vert_cnt[3:0] == crtc_vertical_retrace_end;
-wire native_vbs = native_vert_cnt == crtc_vertical_blanking_start;
-wire native_vbe = native_vert_cnt[7:0] == crtc_vertical_blanking_end;
+wire native_vss = native_vert_cnt == v_rs_eff;
+wire native_vse = native_vert_cnt[3:0] == v_re_eff;
+wire native_vbs = native_vert_cnt == v_bs_eff;
+wire native_vbe = native_vert_cnt[7:0] == v_be_eff;
 wire native_not_displaying = native_horiz_cnt >=
 	crtc_horizontal_display_size || native_vert_cnt >
-	crtc_vertical_display_size || native_vblank;
+	v_disp_eff || native_vblank;
 wire native_vblank_start = ce_video && native_character_last && native_hss &&
 	native_vbs;
 wire native_retrace_end = ce_video && native_vsync_last && ~native_vsync;
@@ -2411,7 +2433,7 @@ end
 reg vgaprep_vert_blank_wraparound;
 always @(posedge clk_vga) if (render_ce) begin
 	if (vgaprep_dot_timing) if (hss) begin
-		if      (~vbe && (crtc_vertical_blanking_end != 8'd0) && vgaprep_vert_blank_no_wraparound && vert_last_cnt)      vgaprep_vert_blank_wraparound <= 1'b1;
+		if      (~vbe && (v_be_eff != 8'd0) && vgaprep_vert_blank_no_wraparound && vert_last_cnt)      vgaprep_vert_blank_wraparound <= 1'b1;
 		else if ( vbe && vgaprep_vert_blank_wraparound)                          vgaprep_vert_blank_wraparound <= 1'b0;
 	end
 end
@@ -2622,9 +2644,6 @@ end
 // character later, as on that card. (native 24bpp: a character is 8 of the tripled
 // dots; the delay gets 9, the next figure that keeps a pixel's three dots on the pixel
 // clock enable, 31 + 2 being a multiple of 3 again.)
-wire s3_svga_active = is_s3 && attrib_graphic_mode && (s3_cr31[3] || s3_cr58[4] || s3_cr53[4]) &&
-                      (s3_cr31[3] || seq_access_chain4 || attrib_pelclock_div2 || (s3_color_depth != 2'd0)) &&
-                      ((crtc_horizontal_display_size >= 9'd79) || (crtc_vertical_display_size >= 11'd399) || (s3_color_depth != 2'd0));
 wire pel_div2_eff = s3_svga_active ? 1'b0 : attrib_pelclock_div2;
 wire [7:0] dac_dots  = fb_native24 ? 8'd9 : (seq_8dot_char ? 8'd8 : 8'd9) << ({1'b0, seq_dotclock_divided} + pel_div2_eff);   // 8, 16 (graphics), 9, 18 (text)
 // One less than the dot count above: the delay line's read is registered once more below (the RAM's
@@ -2718,7 +2737,7 @@ always @(posedge clk_sys) begin
 	// makes its visible width exceed the scanline stride and wraps into the next row.
 	vga_width      <= is_s3 ? s3_h_vis : crtc_h_vis;
 	vga_stride     <= crtc_address_offset;
-	vga_height     <= (crtc_vertical_display_size <= crtc_vertical_blanking_start) ? crtc_vertical_display_size + 1'd1 : crtc_vertical_blanking_start + 1'd1;
+	vga_height     <= (v_disp_eff <= v_bs_eff) ? v_disp_eff + 1'd1 : v_bs_eff + 1'd1;
 	vga_flags      <= { vertical_doublescan,                        // vga_flags[3]   = vertical doublescan
 	                    pel_div2_eff,                               // vga_flags[2]   = 256-color (Mode 13h only, 0 in S3 SVGA)
 	                                                                // vga_flags[1:0] = color bit depth

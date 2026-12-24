@@ -5,6 +5,7 @@ module throttle_check #(parameter integer MHZ = 85)(output logic done = 0);
     always #5 clk = ~clk;
     logic reset_n = 0;
     logic [2:0] speed_sel = 0;
+    logic pause_req = 0;
     logic active_cycle = 0;
     wire hold, release_cycle, full_speed;
     cpu_throttle #(.CLOCK_RATE_MHZ(MHZ)) dut (.*);
