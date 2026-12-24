@@ -5,6 +5,8 @@ module system (
     input         clk_vga,
     input         reset,
     input         hps_apply_reset,
+    input         osd_pause,         // clean instruction-boundary pause while OSD is open (clk_sys)
+    input         osd_pause_soc,     // PIT freeze while OSD is open (clk_soc)
     output        software_reset,    // keyboard controller 0xFE reset command
 	input  [27:0] clock_rate,
 	input  [27:0] clock_rate_vga,
@@ -568,6 +570,7 @@ z486 #(
 	.cache_off_req     (cache_off),
 	.x87_off_req       (x87_off),
     .single_step       (1'b0),
+    .pause_req         (osd_pause && boot_done),
     .dbg_CS            (debug_cpu_cs),
     .dbg_EIP           (debug_cpu_eip),
     .dbg_CS_base       (debug_cpu_cs_base),
@@ -1305,6 +1308,7 @@ pit #(.CLOCK_RATE(SOC_FREQ)) pit
 (
 	.clk               (clk_soc),
 	.rst_n             (~rst_soc[6]),
+	.pause             (osd_pause_soc),
 
 	.io_address        ({iobus_address[5],iobus_address[1:0]}),
 	.io_writedata      (iobus_writedata_byte),

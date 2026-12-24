@@ -53,6 +53,7 @@ module tb_pit_io;
     pit #(.CLOCK_RATE(85_000_000)) dut (
         .clk(clk),
         .rst_n(reset_n),
+        .pause(1'b0),
         .irq(),
         .io_address({io_address[5], io_address[1:0]}),
         .io_read(io_read && pit_cs),
