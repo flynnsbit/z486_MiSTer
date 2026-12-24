@@ -2,7 +2,7 @@
   "db_id": "flynnsbit/exodos",
   "db_url": "https://raw.githubusercontent.com/flynnsbit/z486_MiSTer/exodos-native/downloader/exodos.json.zip",
   "base_files_url": "",
-  "timestamp": 1798135841,
+  "timestamp": 1798150584,
   "v": 1,
   "folders": {
     "_Computer": {},
@@ -11,19 +11,19 @@
   },
   "files": {
     "_Computer/eXoDOS_20261224.rbf": {
-      "hash": "1c03a60651fff815b2a14a02c154c76f",
-      "size": 4525256,
+      "hash": "147fd40e51615814ff2a4d637574e60d",
+      "size": 4527304,
       "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261224/eXoDOS_20261224.rbf",
       "reboot": false
     },
     "_Computer/eXoWin3x_20261224.rbf": {
-      "hash": "303a7f10687db71d297280ede60672f7",
-      "size": 4571288,
+      "hash": "4f84f12ec51aebff9269a9781df751f0",
+      "size": 4577220,
       "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261224/eXoWin3x_20261224.rbf",
       "reboot": false
     },
     "MiSTer_exo": {
-      "hash": "ea16587c7161292472f75a9544949898",
+      "hash": "91485d42c3b4144be5397d14c5cb2239",
       "size": 1789024,
       "url": "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261224/MiSTer_exo",
       "reboot": false
