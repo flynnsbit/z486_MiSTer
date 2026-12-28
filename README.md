@@ -189,6 +189,11 @@ Copy or CIFS-mount your untouched **eXoDOS v6** (`eXo/eXoDOS/`) and/or **eXoWin3
 
 ## Real MiSTer FPGA Verification Galleries
 
+> **Browse Full Contact-Sheet Galleries** *(hosted on release assets so `git clone` stays tiny)*:
+> - [**Full Verification Gallery Hub (`docs/GALLERY.md`)**](docs/GALLERY.md)
+> - [**eXoDOS Top 360 Real-FPGA Gallery — All 12 Sheets (`353 / 360`)**](docs/GALLERY_EXODOS.md)
+> - [**eXoWin3x Full Gallery — Real-FPGA Top 100 (4 Sheets) + Full 1,138-Game Sweep (12 Sheets)**](docs/GALLERY_EXOWIN3X.md)
+
 ### eXoDOS Favorites Top 360 (`353 / 360` = `98.1%` Real-Silicon Verified)
 
 ![eXoDOS Real MiSTer FPGA Hardware Gallery](docs/exodos/exodos_gallery_sheet4_mister_fpga_hw.png)
