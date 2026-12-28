@@ -47,17 +47,20 @@ Because Cyclone V (`41,910` ALMs) cannot fit both Gravis UltraSound and S3 2D ac
   - **7 OPL3 RTL fixes:** Bank 1 4-op `connection_sel[5]`, timer `irq_rst`/`start_timer`, vibrato rate & signed phase, pipelined AM tremolo, and `NEW=0` +6 dB gain fix.
   - **`z486` CPU fixes (`flynnsbit/z486@2ae41f1`):** V86 → Ring-0 expand-down `TSS.SS0` stack check fix in `pseq_ss_tss` (Origin `JEMM`: *Wing Commander III/IV*, *Privateer*, *Pacific Strike*) and 16-bit stack back-to-back `POP [ESP+disp]` EA hazard fix (`X-32VM`: *Comanche 3*, *Ishar 3*, *Noctropolis*, *Pirates! Gold*).
 
-### 3. DOSBox-Parity Guest Utilities (`Z:\` in `exodos_base.zip` / `exowin3x_base.zip`)
-Native guest utilities installed on `Z:\` allow untouched eXoDOS / eXoWin3x `run.bat` scripts to talk directly to the MiSTer core just like DOSBox:
+### 3. Open-Source DOSBox-Parity Guest Utilities (`exo_oss_tools.zip` → `Z:\`)
+Native open-source guest utilities built into `Z:\` allow untouched eXoDOS / eXoWin3x `run.bat` scripts to talk directly to the MiSTer core just like DOSBox:
 - **`MOUNT` & `IMGMOUNT`:** Mount, unmount, and hot-swap CD-ROM (`BIN/CUE/ISO`) and floppy images via `IDE` / `SUBST`, honoring custom drive letters (`D:`–`Y:`).
 - **`CYCLES`, `CONFIG`, `MIXER`, `VER`, `BOOT`, `LOADFIX`, `CHOICE`, `EXOSH`:** Native drop-ins for DOSBox batch commands (CPU speed throttling, MT-32 / SC-55 MIDI routing, DOS version reporting, booter disks, low-memory adjustment).
-- **`R200FIX.COM`:** Runtime Borland Turbo Pascal 7 CRT `Runtime Error 200` + Microsoft EXEPACK guard (with LZEXE/PKLITE exclusion), paired with `CTMOUSE /P /R2` and `SBCTL.EXE`.
+- **`R200FIX.COM`:** Runtime Borland Turbo Pascal 7 CRT `Runtime Error 200` + Microsoft EXEPACK guard (with LZEXE/PKLITE exclusion), paired with FreeDOS `CTMOUSE /P /R2`, `XCDROM.SYS` (3.7 KB open-source ATAPI CD driver), `SHSUCDX`, `SOFTMPU`, and `SBCTL.EXE`.
 
 ---
 
 ## Install on MiSTer FPGA
 
-### Option 1: Automatic Install via `downloader.ini` (Recommended)
+> [!IMPORTANT]
+> **100% Open-Source Releases:** This repository, its GitHub Releases, and its `downloader.ini` databases distribute **only open-source binaries** (`.rbf` cores, `MiSTer_exo`, LGPL Bochs `boot0.rom`, and `exo_oss_tools.zip`). Commercial VGA BIOS ROMs, Gravis UltraSound drivers/patches, and Microsoft MS-DOS 7.1 system files are **not redistributed** — generate them locally in one command from your own eXoDOS folder and MS-DOS 7.1 media in **Step 2** below.
+
+### Step 1: Install the Open-Source Cores & `MiSTer_exo` via `downloader.ini` (Recommended)
 
 1. Add the unified **`[flynnsbit/exodos]`** database to `/media/fat/downloader.ini`:
    ```ini
@@ -66,42 +69,70 @@ Native guest utilities installed on `Z:\` allow untouched eXoDOS / eXoWin3x `run
    ```
    *(If you only want eXoWin3x, use `[flynnsbit/exowin3x]` with `https://raw.githubusercontent.com/flynnsbit/z486_MiSTer/exodos-win3x-s3accel/downloader/exowin3x.json.zip`.)*
 
-2. Run **Scripts → `downloader`** (or `update_all`) on your MiSTer. The unified DB installs:
+2. Run **Scripts → `downloader`** (or `update_all`) on your MiSTer. This installs the open-source core files:
    - `/media/fat/_Computer/eXoDOS_20261224.rbf` — eXoDOS FPGA core (S3 Trio64/ET4000AX + SB16 + GUS + OSD Pause)
    - `/media/fat/_Computer/eXoWin3x_20261224.rbf` — eXoWin3x FPGA core (S3 Vision864/Trio64 2D Accel + HGC + SB16 + OSD Pause)
    - `/media/fat/MiSTer_exo` — unified Direct-`.zip` Main binary *(leaves stock `/media/fat/MiSTer` untouched)*
-   - `/media/fat/games/Z486/exodos_base.zip` — MS-DOS 7.1 + native `Z:\` DOSBox tools + GUS patches base container
-   - `/media/fat/games/Z486/exowin3x_base.zip` — MS-DOS 7.1 `W3XSTART` Windows 3.1 base container
-   - `/media/fat/games/Z486/s3-trio64.rom` & `s3-vision864.rom` — S3 Trio64 & Phoenix S3 Vision864 VGA BIOS ROMs
-   - `/media/fat/games/Z486/boot0.rom` & `boot1.rom` — system BIOS & ET4000AX VGA BIOS *(existing files preserved)*
+   - `/media/fat/games/Z486/boot0.rom` — LGPL Bochs system BIOS *(existing file preserved)*
+   - `/media/fat/games/Z486/exo_oss_tools.zip` — open-source `Z:\` tools, FreeDOS MBR, `vbr_fat16.bin`, and open-source DOS drivers
 
-3. Scope `MiSTer_exo` strictly to these cores in `/media/fat/MiSTer.ini`:
-   ```ini
-   [eXoDOS]
-   main=MiSTer_exo
-   exodos_cache_gb=32
-   exodos_cache_dir=cache/exodos
-   exowin_cache_gb=32
-   exowin_cache_dir=cache/exowin3x
+*(Prefer manual install? Download the open-source assets directly from [**Releases (`v20261224`)**](https://github.com/flynnsbit/z486_MiSTer/releases/latest) into the same paths under `/media/fat/`.)*
 
-   [eXoWin3x]
-   main=MiSTer_exo
-   exodos_cache_gb=32
-   exodos_cache_dir=cache/exodos
-   exowin_cache_gb=32
-   exowin_cache_dir=cache/exowin3x
+### Step 2: Generate Your Local VGA ROMs & Base Containers (`scripts/build_exo_assets.py`)
 
-   [Z486]
-   main=MiSTer_exo
-   exodos_cache_gb=32
-   exodos_cache_dir=cache/exodos
-   exowin_cache_gb=32
-   exowin_cache_dir=cache/exowin3x
-   ```
+Run the included zero-dependency Python 3 script ([`scripts/build_exo_assets.py`](scripts/build_exo_assets.py) — Python 3.8+ standard library only; works on Windows, macOS, and Linux) against your own local **eXoDOS v6** directory and **MS-DOS 7.1** source:
 
-### Option 2: Manual Install from GitHub Releases
+```bash
+python3 scripts/build_exo_assets.py \
+  --exodos "/path/to/eXoDOS" \
+  --dos-source "/path/to/win95_osr2_or_win98se_or_dos98.vhd" \
+  --out ./mister_z486_assets
+```
 
-Download the release package from [**Releases (`v20261224`)**](https://github.com/flynnsbit/z486_MiSTer/releases/latest), place the files under `/media/fat/` matching the paths above, and add the `[eXoDOS]` / `[eXoWin3x]` / `[Z486]` sections to `/media/fat/MiSTer.ini`.
+**Accepted `--dos-source` inputs** (any one of):
+- A Windows 95 OSR2 (`4.00.1111`) or Windows 98 SE floppy/CD folder (`Boot.img` + `Disk*.img`, or a `WIN95/` / `WIN98/` `.CAB` directory),
+- An existing MiSTer MS-DOS 7.1 / Win98 `.vhd` (e.g., `BOOT-DOS98.vhd`),
+- A standalone `Boot.img` floppy *(omit `EMM386.EXE`/`SETVER.EXE` with a warning)*, or a plain folder of MS-DOS 7.1 files.
+
+**What the builder generates into `./mister_z486_assets/`** (copy all 5 files to `/media/fat/games/Z486/` on your MiSTer SD card):
+
+| Generated File | Source Used Locally | Notes |
+|---|---|---|
+| `boot1.rom` | `<eXoDOS>/eXo/emulators/86Box/Roms/video/et4000w32/boot1.rom` | ET4000AX V8.00N VGA BIOS (`32 KB`, MD5 `4167d7806d036df1ec3aaea836f5c5df`) |
+| `s3-vision864.rom` | `<eXoDOS>/eXo/emulators/86Box/Roms/video/s3/bahamas64.bin` | Phoenix S3 Vision864 VGA BIOS (`32 KB`, MD5 `d7bc6e0584c7466407c399b495dab25c`) |
+| `s3-trio64.rom` | `<eXoDOS>/eXo/emulators/86Box/Roms/video/s3/86c764x1.bin` | Phoenix S3 Trio64 VGA BIOS (`32 KB`, MD5 `77a0129e238cee7d2ec3bc92285b8c12`) |
+| `exodos_base.zip` | `--dos-source` + `exo_oss_tools.zip` + `<eXoDOS>` GUS bank | MS-DOS 7.1 + FAT32 VBR0/VBR2 + `Z:\` tools + 3.7 KB open-source `XCDROM.SYS` + GUS drivers & 190 `.PAT` patches |
+| `exowin3x_base.zip` | `--dos-source` + `exo_oss_tools.zip` | W3XSTART-patched MS-DOS 7.1 + open-source drivers for Windows 3.1 on FAT32 |
+
+> [!TIP]
+> - Run with `--exodos` alone (omitting `--dos-source`) to extract just the 3 VGA BIOS ROMs from your eXoDOS folder.
+> - Pass `--oss-tools /path/to/exo_oss_tools.zip` to run completely offline (otherwise the script fetches `exo_oss_tools.zip` from `v20261224` automatically).
+
+### Step 3: Scope `MiSTer_exo` in `/media/fat/MiSTer.ini`
+
+Add these sections to `/media/fat/MiSTer.ini` so only `eXoDOS`, `eXoWin3x`, and `Z486` use `MiSTer_exo`:
+```ini
+[eXoDOS]
+main=MiSTer_exo
+exodos_cache_gb=32
+exodos_cache_dir=cache/exodos
+exowin_cache_gb=32
+exowin_cache_dir=cache/exowin3x
+
+[eXoWin3x]
+main=MiSTer_exo
+exodos_cache_gb=32
+exodos_cache_dir=cache/exodos
+exowin_cache_gb=32
+exowin_cache_dir=cache/exowin3x
+
+[Z486]
+main=MiSTer_exo
+exodos_cache_gb=32
+exodos_cache_dir=cache/exodos
+exowin_cache_gb=32
+exowin_cache_dir=cache/exowin3x
+```
 
 ---
 
@@ -113,12 +144,12 @@ Copy or CIFS-mount your untouched **eXoDOS v6** (`eXo/eXoDOS/`) and/or **eXoWin3
 
 ```text
 /media/fat/games/Z486/
-├── boot0.rom
-├── boot1.rom                  # ET4000AX VGA BIOS (auto-selected when Video Card = ET4000AX)
-├── s3-trio64.rom              # Auto-selected for eXoDOS S3 Trio64 games
-├── s3-vision864.rom           # Auto-selected for eXoWin3x S3 Vision864 games
-├── exodos_base.zip
-├── exowin3x_base.zip
+├── boot0.rom                  # LGPL Bochs BIOS (installed in Step 1)
+├── boot1.rom                  # ET4000AX VGA BIOS (generated in Step 2)
+├── s3-trio64.rom              # S3 Trio64 VGA BIOS (generated in Step 2)
+├── s3-vision864.rom           # S3 Vision864 VGA BIOS (generated in Step 2)
+├── exodos_base.zip            # eXoDOS base container (generated in Step 2)
+├── exowin3x_base.zip          # eXoWin3x base container (generated in Step 2)
 ├── eXoDOS/
 │   ├── !dos/                  # Recommended: eXoDOS v6 dosbox.conf metadata tree
 │   ├── DOOM (1993).zip
