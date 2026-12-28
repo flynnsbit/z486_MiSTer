@@ -1,25 +1,57 @@
-# eXoDOS & eXoWin3x for MiSTer FPGA (`z486_MiSTer`)
+# eXoDOS & eXoWin3x Direct-`.zip` for MiSTer FPGA (`z486_MiSTer`)
 
-Run unmodified **eXoDOS v6** (MS-DOS) and **eXoWin3x** (Windows 3.1) game `.zip` archives directly on MiSTer FPGA — straight from your SD card, USB drive, or NAS — with **zero PC conversion** and **zero modifications to your `.zip` archives**.
+Run **unmodified eXoDOS v6 (MS-DOS) and eXoWin3x (Windows 3.1) `.zip` game archives** directly on MiSTer FPGA — straight from your SD card, USB drive, or NAS — with **zero PC conversion** and **zero modifications to your `.zip` files**.
 
-Powered by two purpose-built 85 MHz Cyclone V `z486` cores (`eXoDOS` and `eXoWin3x`) paired with a single unified **`MiSTer_exo`** Direct-`.zip` launcher ([`flynnsbit/Main_MiSTer@exowin3x-zip-loader`](https://github.com/flynnsbit/Main_MiSTer/tree/exowin3x-zip-loader)):
-
-- **Real-Hardware Verified:**
-  - **eXoDOS Favorites Top 360:** **`353 / 360` (`98.1%`)** verified directly on real MiSTer Cyclone V FPGA silicon (**`353 / 358` = `98.6%`** excluding 2 upstream eXoDOS v6 / 1983 DOS-binary issues) across `110.39 GB` of untouched `.zip` archives.
-  - **eXoWin3x Top 100:** **`100 / 100` (`100%`)** verified directly on real MiSTer FPGA silicon with stock Windows 3.1 `S3VSND.DRV` + `VDDS3VSN.386` (`fastmmio=on`), 64×64 hardware cursor, and SB16 audio.
-- **Two Dedicated Cores, One Unified Launcher:**
-  - **`eXoDOS` ([`exodos-native`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-native)):** 85 MHz `z486` (16 KB L1I/L1D, GShare, pipelined x87 FPU) + OSD-selectable **S3 Trio64 / ET4000AX / S3 Vision864 / VGA** + coexisting **Sound Blaster 16 (`A220 I7 D1 H5`) + Gravis UltraSound (`240/D3/I5`) + OPL3 + MPU-401 / MT32-Pi + Redbook CD-Audio** + **Hardware Pause in OSD**.
-  - **`eXoWin3x` ([`exodos-win3x-s3accel`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-win3x-s3accel)):** Dedicated Windows 3.1 core trading GUS & 15 kHz TV downscaling for full **S3 Vision864 / Trio64 8514/A 2D hardware acceleration (`s3_accel.sv`)** and **64×64 2bpp hardware cursor** up to `1024×768` (8/15/16/24/32bpp) + SB16 + Hardware Pause in OSD.
-- **Direct-`.zip` Container Loader (`MiSTer_exo`):**
-  - Reads each game's untouched `.zip` and `!dos/<ShortDir>/dosbox.conf` (or `!win3x/<ShortDir>/dosbox.conf`) and auto-configures Video Card, RAM size, CPU speed, GUS/SB16, MIDI synth mode, and Boot Order.
-  - Builds an isolated persistent FAT16/FAT32 `c.vhd` (preserving in-game saves & configs) with native `Z:\` DOSBox-compatible tools (`MOUNT`, `IMGMOUNT`, `CONFIG`, `MIXER`, `CYCLES`, `VER`, `BOOT`, `LOADFIX`, `EXOSH`, `R200FIX`).
-  - **Lazy Multi-CD Extraction + Live `Ctrl+F4` Disc Swapping:** Multi-CD games extract Disc 1 immediately and defer Disc 2+ until you press **`Ctrl+F4`** (or invoke guest `Z:\IMGMOUNT`), extracting and hot-swapping discs live on `IDE 1-0`.
+Verified directly on real MiSTer Cyclone V silicon (**`v20261224`**):
+- **eXoDOS Favorites Top 360:** **`353 / 360` (`98.1%`)** real-FPGA PASS across `110.39 GB` of untouched `.zip` archives (**`353 / 358` = `98.6%`** excluding 2 upstream eXoDOS v6 / 1983 DOS-binary defects; **`17 / 17` = `100%`** multi-CD incl. live `Ctrl+F4` lazy Disc 2 swap; **`3 / 3`** ZIP64 `>= 4 GB`).
+- **eXoWin3x Top 100:** **`100 / 100` (`100%`)** real-FPGA PASS with stock Windows 3.1 `S3VSND.DRV` / `S3TRIO.DRV` (`fastmmio=on`), 64×64 hardware cursor, and SB16 audio.
 
 > [!NOTE]
-> **Fork Lineage & Repositories**
-> - **FPGA Core (this repo):** [flynnsbit/z486_MiSTer](https://github.com/flynnsbit/z486_MiSTer) (`exodos-native` & `exodos-win3x-s3accel`), forked from [janisc/z486_MiSTer](https://github.com/janisc/z486_MiSTer) (`native-vga`) and upstream [nand2mario/z486_MiSTer](https://github.com/nand2mario/z486_MiSTer).
-> - **CPU Submodule (`src/z486`):** [flynnsbit/z486](https://github.com/flynnsbit/z486/tree/exodos-s3-mmio) (`exodos-s3-mmio`), forked from [nand2mario/z486](https://github.com/nand2mario/z486).
-> - **Unified Direct-`.zip` Main Binary (`MiSTer_exo`):** [flynnsbit/Main_MiSTer](https://github.com/flynnsbit/Main_MiSTer/tree/exowin3x-zip-loader) (`exowin3x-zip-loader`), forked from [MiSTer-devel/Main_MiSTer](https://github.com/MiSTer-devel/Main_MiSTer).
+> **Latest Release & Active Branches**
+> - **Latest Release (`v20261224`):** https://github.com/flynnsbit/z486_MiSTer/releases/tag/v20261224
+> - **`eXoDOS` Core Branch (this README):** [flynnsbit/z486_MiSTer (`exodos-native`)](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-native)
+> - **`eXoWin3x` S3-Accel Core Branch:** [flynnsbit/z486_MiSTer (`exodos-win3x-s3accel`)](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-win3x-s3accel)
+> - **`z486` CPU Submodule Branch:** [flynnsbit/z486 (`exodos-s3-mmio`)](https://github.com/flynnsbit/z486/tree/exodos-s3-mmio)
+> - **Unified `MiSTer_exo` Main Branch:** [flynnsbit/Main_MiSTer (`exowin3x-zip-loader`)](https://github.com/flynnsbit/Main_MiSTer/tree/exowin3x-zip-loader)
+> - *Forked from [janisc/z486_MiSTer](https://github.com/janisc/z486_MiSTer) (`native-vga`), [nand2mario/z486_MiSTer](https://github.com/nand2mario/z486_MiSTer), [nand2mario/z486](https://github.com/nand2mario/z486), and [MiSTer-devel/Main_MiSTer](https://github.com/MiSTer-devel/Main_MiSTer).*
+
+---
+
+## What Changed to Make Unmodified eXo `.zip`s Run Natively
+
+### 1. Direct-`.zip` Container Loader (`MiSTer_exo` — unified `Main_MiSTer`)
+- **One side-by-side binary (`/media/fat/MiSTer_exo`):** Scoped via `MiSTer.ini` to `[eXoDOS]`, `[eXoWin3x]`, and `[Z486]`, leaving stock `/media/fat/MiSTer` untouched.
+- **Automatic `dosbox.conf` parsing:** Inspects each untouched `.zip` and `!dos/<ShortDir>/dosbox.conf` (or `!win3x/<ShortDir>/dosbox.conf`) at launch to auto-configure Video Card (`ET4000AX` / `S3 Trio64` / `S3 Vision864` / `VGA`), RAM size, CPU speed/cycles, SB16/GUS/MIDI mode, and Boot Order.
+- **Isolated persistent `c.vhd` containers:** Builds a per-game FAT16 (`<= 512 MB`) or FAT32 `c.vhd` (plus on-the-fly FAT12 floppies & ISO9660 CDs) inside an LRU-managed local cache so in-game saves & settings persist across launches. Immediately holds core reset during ZIP extraction and resets the PS/2 controller cleanly on warm switches.
+- **Lazy Multi-CD + Live `Ctrl+F4` Disc Swapping:** Extracts Disc 1 immediately and defers Disc 2+ until you press **`Ctrl+F4`** (or invoke guest `IMGMOUNT`), extracting and hot-swapping discs live on `IDE 1-0` (with ATAPI `MODE SENSE (10)` SFF-8020i and single-track lead-out fixes in `ide_cdrom.cpp`).
+- **DOSBox Compatibility Automation (`EXODOS_ENGINE_VER 9` / `EXOWIN_ENGINE_VER 5`):**
+  - Auto-skips `EMM386.EXE` for Origin `JEMM.OVL` and `DOS4GVM` virtual-memory games (matching DOSBox plain XMS) and guards `MSCDEX /E` behind `use_ems`.
+  - Matches real-mode Sierra `SNDBLAST.DRV` titles with `cycles=auto` to `15 MHz` (`5000` cycles).
+  - Auto-detects Windows 3.1 `S3TRIO.DRV` vs `S3VSND.DRV`, applies an in-memory 2-byte `RUNEXIT.EXE` fix, handles hybrid Mac/PC CDs, and mirrors VBIOS to dual DDR3 addresses (`0x300C0000` + `0x30100000`).
+
+### 2. New FPGA Hardware & RTL Upgrades (`z486_MiSTer` + `z486`)
+Because Cyclone V (`41,910` ALMs) cannot fit both Gravis UltraSound and S3 2D acceleration simultaneously, the release ships **two dedicated `85.0 / 42.5 MHz` split-clock cores** (both closed at **`0.000` Hold / Recovery / Removal / MPW TNS across all 9 clock domains**):
+
+- **`eXoDOS` Core ([`exodos-native`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-native)):**
+  - 85 MHz `z486` (16 KB L1I/L1D, GShare branch predictor, pipelined 64-bit x87 FPU, BRAM PM ROM, CPUID).
+  - OSD-selectable **S3 Trio64 / ET4000AX / S3 Vision864 / VGA** with direct DDR3 VBIOS loader.
+  - Coexisting **Sound Blaster 16 (`A220 I7 D1 H5 P330 T6`) + Gravis UltraSound (`ULTRASND=240,3,3,5,5`) + OPL3 + MPU-401 / MT32-Pi + Redbook CD-Audio**.
+- **`eXoWin3x` Core ([`exodos-win3x-s3accel`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-win3x-s3accel)):**
+  - Dedicated Windows 3.1 core trading GUS & 15 kHz TV downscaling for full **S3 Vision864 / Trio64 8514/A 2D hardware acceleration (`s3_accel.sv`)** (I/O + MMIO + `PIX_TRANS` + 512-entry M10K FIFO + parallel QWORD fills) and **64×64 2bpp hardware cursor** up to `1024×768` (8/15/16/24/32bpp) + SB16.
+- **Hardware Pause in OSD (`status[101]`, default On):**
+  - Clean instruction-boundary CPU freeze (`cpu_throttle.sv` `EX_IDLE` hold), PIT freeze, and audio mute whenever the MiSTer OSD (`Win+F12` / `F12`) is open, keeping VGA scanout and `hps_io`/IDE live so switching games/drives never corrupts open filesystems.
+- **Key RTL & CPU Fixes:**
+  - **SB16 DSP `0x22A` destructive-read fix (`iobus_adapter.sv`):** Latches `io_readdata` on cycle `T+2` before `opl_wait` ISA pacing countdown so DSP version `04.05` and read streams are never corrupted.
+  - **GUS GF1 `chan_cmp_l2` IRQ-clear fix (`gf1.v`):** Eliminates wave/ramp IRQ clear shoot-through in DOOM/DMX GUS drivers.
+  - **S3 & VGA video fixes (`vga.v`, `svga_linebuf.sv`, `main_memory.sv`):** S3 Mode 13h ET4000 `0x3CD`/`0x3CB`/`ATC 16h–17h` register gating (*Alien Carnage*), `CR42[5]` interlaced VBE `1024×768` progressive deinterlacing (*Afterlife*), 1px right-edge (`dotdiv` phase) & top-row (`CR16=0`) blanking fixes, and uncached upper-device-page / `>= 4 MB` VRAM sizing fixes.
+  - **7 OPL3 RTL fixes:** Bank 1 4-op `connection_sel[5]`, timer `irq_rst`/`start_timer`, vibrato rate & signed phase, pipelined AM tremolo, and `NEW=0` +6 dB gain fix.
+  - **`z486` CPU fixes (`flynnsbit/z486@2ae41f1`):** V86 → Ring-0 expand-down `TSS.SS0` stack check fix in `pseq_ss_tss` (Origin `JEMM`: *Wing Commander III/IV*, *Privateer*, *Pacific Strike*) and 16-bit stack back-to-back `POP [ESP+disp]` EA hazard fix (`X-32VM`: *Comanche 3*, *Ishar 3*, *Noctropolis*, *Pirates! Gold*).
+
+### 3. DOSBox-Parity Guest Utilities (`Z:\` in `exodos_base.zip` / `exowin3x_base.zip`)
+Native guest utilities installed on `Z:\` allow untouched eXoDOS / eXoWin3x `run.bat` scripts to talk directly to the MiSTer core just like DOSBox:
+- **`MOUNT` & `IMGMOUNT`:** Mount, unmount, and hot-swap CD-ROM (`BIN/CUE/ISO`) and floppy images via `IDE` / `SUBST`, honoring custom drive letters (`D:`–`Y:`).
+- **`CYCLES`, `CONFIG`, `MIXER`, `VER`, `BOOT`, `LOADFIX`, `CHOICE`, `EXOSH`:** Native drop-ins for DOSBox batch commands (CPU speed throttling, MT-32 / SC-55 MIDI routing, DOS version reporting, booter disks, low-memory adjustment).
+- **`R200FIX.COM`:** Runtime Borland Turbo Pascal 7 CRT `Runtime Error 200` + Microsoft EXEPACK guard (with LZEXE/PKLITE exclusion), paired with `CTMOUSE /P /R2` and `SBCTL.EXE`.
 
 ---
 
@@ -32,7 +64,7 @@ Powered by two purpose-built 85 MHz Cyclone V `z486` cores (`eXoDOS` and `eXoWin
    [flynnsbit/exodos]
    db_url = https://raw.githubusercontent.com/flynnsbit/z486_MiSTer/exodos-native/downloader/exodos.json.zip
    ```
-   *(If you only want eXoWin3x, you can instead use `[flynnsbit/exowin3x]` pointing to `https://raw.githubusercontent.com/flynnsbit/z486_MiSTer/exodos-win3x-s3accel/downloader/exowin3x.json.zip`.)*
+   *(If you only want eXoWin3x, use `[flynnsbit/exowin3x]` with `https://raw.githubusercontent.com/flynnsbit/z486_MiSTer/exodos-win3x-s3accel/downloader/exowin3x.json.zip`.)*
 
 2. Run **Scripts → `downloader`** (or `update_all`) on your MiSTer. The unified DB installs:
    - `/media/fat/_Computer/eXoDOS_20261224.rbf` — eXoDOS FPGA core (S3 Trio64/ET4000AX + SB16 + GUS + OSD Pause)
@@ -69,7 +101,7 @@ Powered by two purpose-built 85 MHz Cyclone V `z486` cores (`eXoDOS` and `eXoWin
 
 ### Option 2: Manual Install from GitHub Releases
 
-Download the assets from the [**Releases page**](https://github.com/flynnsbit/z486_MiSTer/releases/latest), place them under `/media/fat/` matching the paths above, and add the `[eXoDOS]` / `[eXoWin3x]` / `[Z486]` sections to `/media/fat/MiSTer.ini`.
+Download the release package from [**Releases (`v20261224`)**](https://github.com/flynnsbit/z486_MiSTer/releases/latest), place the files under `/media/fat/` matching the paths above, and add the `[eXoDOS]` / `[eXoWin3x]` / `[Z486]` sections to `/media/fat/MiSTer.ini`.
 
 ---
 
@@ -100,16 +132,16 @@ Copy or CIFS-mount your untouched **eXoDOS v6** (`eXo/eXoDOS/`) and/or **eXoWin3
 ```
 
 > [!TIP]
-> **NAS / CIFS Streaming:** You don't need to store hundreds of gigabytes on your MiSTer SD card. Mount your NAS eXoDOS share read-only at `/media/fat/games/Z486/eXoDOS` — `MiSTer_exo` extracts only the active game's `c.vhd` + Disc 1 into `/media/fat/cache/exodos/` on your local SD card and automatically manages space via an LRU cache budget (`exodos_cache_gb=32`).
+> **NAS / CIFS Streaming:** You don't need to store hundreds of gigabytes on your MiSTer SD card. Mount your NAS share read-only at `/media/fat/games/Z486/eXoDOS` — `MiSTer_exo` extracts only the active game's `c.vhd` + Disc 1 into `/media/fat/cache/exodos/` on your local SD card and manages space automatically via the LRU cache budget (`exodos_cache_gb=32`).
 
 ### 2. Launch Any Game `.zip`
 
-1. Launch **Computer → `eXoDOS`** (for MS-DOS games) or **Computer → `eXoWin3x`** (for Windows 3.1 games).
-2. Open the MiSTer OSD (**F12**) → **IDE 0-0** *(Hardware Pause automatically freezes the CPU, PIT, and audio while the OSD is open)*.
-3. Browse to your `eXoDOS/` or `eXoWin3x/` folder and select any **`.zip`** archive.
-4. On first launch, an OSD progress bar builds an isolated persistent `c.vhd` + extracts Disc 1 (if CD-ROM) into `/media/fat/cache/`, auto-configures the FPGA hardware from `dosbox.conf`, mounts **IDE 0-0 / IDE 1-0 / FDD 0**, and boots straight into the game!
-5. **Subsequent launches are instant** and keep all saves/high scores intact.
-6. **Multi-CD Disc Swapping:** Press **`Ctrl+F4`** at any time during gameplay (identical to DOSBox) to lazily extract and hot-swap to the next CD in the queue (or open OSD → **IDE 1-0** to select a disc manually). Use **`Shift+Ctrl+F4`** for multi-floppy swapping.
+1. Launch **Computer → `eXoDOS`** (MS-DOS) or **Computer → `eXoWin3x`** (Windows 3.1).
+2. Open the MiSTer OSD (**`Win+F12`** / **`F12`**) → **IDE 0-0** *(Hardware Pause automatically freezes the CPU, PIT, and audio while the OSD is open)*.
+3. Browse to `eXoDOS/` or `eXoWin3x/` and select any **`.zip`** archive.
+4. On first launch, an OSD progress bar builds an isolated persistent `c.vhd` + extracts Disc 1 (if CD-ROM) into `/media/fat/cache/`, auto-configures FPGA hardware from `dosbox.conf`, mounts **IDE 0-0 / IDE 1-0 / FDD 0**, and boots straight into the game.
+5. **Subsequent launches are instant** and preserve all saves and high scores.
+6. **Multi-CD / Multi-Floppy Swapping:** Press **`Ctrl+F4`** during gameplay to lazily extract and hot-swap to the next CD on `IDE 1-0` (or pick a disc manually in OSD → **IDE 1-0**). Use **`Shift+Ctrl+F4`** for multi-floppy swapping.
 
 ### `MiSTer.ini` Options
 
@@ -139,26 +171,3 @@ Copy or CIFS-mount your untouched **eXoDOS v6** (`eXo/eXoDOS/`) and/or **eXoWin3
 | ![Comix Zone Direct ZIP](docs/exowin3x/comix_zone_zip.png) | ![SimCity 2000 1024x768](docs/exowin3x/simcity2000_1024x768.png) |
 
 ![eXoWin3x Top 100 Contact Sheet](docs/exowin3x/exowin3x_contact_sheet_1.png)
-
----
-
-## Key Hardware & Core Improvements
-
-### CPU (`flynnsbit/z486@2ae41f1`, based on `nand2mario/z486` 20261222)
-- **16 KB L1I/L1D, GShare branch predictor, pipelined 64-bit x87 FPU, BRAM PM ROM, CPUID.**
-- **16-bit Stack `POP [ESP+disp]` EA Hazard Fix (`497f7b1`):** Fixes X-32VM `#GP(0x0010)` crashes (*Beneath a Steel Sky*, *Comanche 3*, *Ishar 3*, *Noctropolis*, *Pirates! Gold*).
-- **V86 → Ring-0 Expand-Down `TSS.SS0` Fix (`2ae41f1`):** Fixes `pseq_ss_tss` triple faults under Origin `JEMM.OVL` (*Wing Commander III*, *Wing Commander IV*, *Privateer*, *Pacific Strike*).
-- **Uncached Device-Page Range (`6ca7fd1`):** Keeps physical addresses `>= 128 MB` (`0x0800_0000+`, including S3 VLB `0x7300_0000` and PCI LFB/MMIO) uncached for clean LFB reads.
-- **Registered Instruction-Boundary `pause_req` (`e2cbfe5`):** Zero critical-path impact; freezes CPU cleanly on `EX_IDLE` boundaries when the MiSTer OSD is open.
-
-### Video, Audio, & SoC (`flynnsbit/z486_MiSTer@96e21fa` / `03086f7`)
-- **S3 Mode 13h ET4000 `0x3CD`/`0x3CB`/`ATC 16h–17h` Gating (`96e21fa`):** Prevents ET4000/VGAKIT chip probes from redirecting Mode 13h writes off-screen on S3 (*Alien Carnage*).
-- **S3 `CR42[5]` Interlaced VBE Deinterlacing (`96e21fa`):** Converts `s3-trio64.rom` interlaced VBE `0x105` (`1024×768×8bpp`) CRTC timings cleanly into progressive `1024×768` scanout (*Afterlife*).
-- **S3 Vision864 / Trio64 8514/A 2D Accelerator + 64×64 HGC (`s3_accel.sv`, `svga_linebuf.sv`):** Full 8514/A I/O + MMIO + `PIX_TRANS` + 512-entry M10K FIFO + parallel QWORD fills on `eXoWin3x`.
-- **SB16 Destructive DSP `0x22A` Read-Capture Fix (`96e36e2`):** Latches `io_readdata` before `opl_wait` ISA pacing countdown so DSP version `04.05` and read streams are never corrupted.
-- **GUS GF1 `chan_cmp_l2` IRQ Clear Fix (`f05d747`):** Eliminates wave/ramp IRQ clear shoot-through in DOOM/DMX GUS drivers.
-- **Hardware Pause in OSD (`3e2fe37`, `status[101]` default On):** Freezes CPU + PIT and mutes audio cleanly whenever the MiSTer OSD is open while keeping VGA scanout and `hps_io`/IDE live.
-
-### Direct-`.zip` Loader (`flynnsbit/Main_MiSTer@e59387e` — `EXODOS_ENGINE_VER 9`)
-- Auto-detects `eXoDOS` vs `eXoWin3x` `.zip` archives, parses `dosbox.conf`, generates exact `CONFIG.SYS` / `AUTOEXEC.BAT`, and builds FAT16 (`<= 512 MB`) or FAT32 isolated VHDs + on-the-fly FAT12 floppies & ISO9660 CDs.
-- Automatic compatibility parity with DOSBox: skips `EMM386.EXE` for Origin `JEMM.OVL` and `DOS4GVM` virtual-memory games (matching DOSBox plain XMS), uses `use_ems` for `MSCDEX /E`, sets real-mode Sierra `SNDBLAST.DRV` titles with `cycles=auto` to 15 MHz (`5000` cycles, matching DOSBox real-mode `cycles=auto`), and fixes ATAPI single-track lead-out numbering in `ide_cdrom.cpp`.
