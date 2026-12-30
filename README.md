@@ -2,18 +2,18 @@
 
 Run **unmodified eXoDOS v6 (MS-DOS) and eXoWin3x (Windows 3.1) `.zip` game archives** directly on MiSTer FPGA — straight from your SD card, USB drive, or NAS — with **zero PC conversion** and **zero modifications to your `.zip` files**.
 
-Verified directly on real MiSTer Cyclone V silicon (**`v20261224`**):
-- **eXoDOS Favorites Top 360:** **`353 / 360` (`98.1%`)** real-FPGA PASS across `110.39 GB` of untouched `.zip` archives (**`353 / 358` = `98.6%`** excluding 2 upstream eXoDOS v6 / 1983 DOS-binary defects; **`17 / 17` = `100%`** multi-CD incl. live `Ctrl+F4` lazy Disc 2 swap; **`3 / 3`** ZIP64 `>= 4 GB`).
-- **eXoWin3x Top 100:** **`100 / 100` (`100%`)** real-FPGA PASS with stock Windows 3.1 `S3VSND.DRV` / `S3TRIO.DRV` (`fastmmio=on`), 64×64 hardware cursor, and SB16 audio.
+Verified directly on real MiSTer Cyclone V silicon (**`v20261230` — 8-stage `z486` + 64-bit HPS DDR3, zero SDRAM required**):
+- **New in `v20261230` (upstreamed from `nand2mario/z486_MiSTer@20261228`):** 8-stage macro-fusion `z486` pipeline + 64-byte VIPT caches + 512-entry M10K BTB + compact single-ALU x87 FPU + **64-bit HPS DDR3 guest RAM** (removes the SDRAM daughterboard requirement completely!). Both `eXoDOS_20261230.rbf` (96% ALMs, `58.59 MHz` Slow 100C) and `eXoWin3x_20261230.rbf` (98% ALMs, `56.92 MHz` Slow 100C) close with **`0.000` Hold / Recovery / Removal / MPW TNS across all 4 corners and all 9 clock domains**, and passed live real-FPGA verification across *DOOM* (GUS), *Quake* (30.6 MB DDR3 + compact x87 + CD-DA), *Pacific Strike* (Origin `JEMM`), *Comanche 3* (`X-32VM` + SVGA), *Chip's Challenge* (S3 Vision864), *Comix Zone* (WinG + CD-ROM), *Full Tilt! 2 Pinball* (256-color S3 + CD-ROM), *Sid Meier's Civilization* (1024×768 S3 Trio64), and `eXoWin3x_Top100.vhd`.
+- **Full Collection Real-FPGA Baselines (`v20261224` Galleries):** **eXoDOS Favorites Top 360** `353 / 360` (`98.1%`, `353 / 358` = `98.6%` excluding 2 upstream archive defects; `17 / 17` multi-CD incl. live `Ctrl+F4` lazy Disc 2 swap; `3 / 3` ZIP64 `>= 4 GB`) and **eXoWin3x Top 100** `100 / 100` (`100%`) with stock Windows 3.1 `S3VSND.DRV` / `S3TRIO.DRV` (`fastmmio=on`), 64×64 hardware cursor, and SB16 audio.
 
 > [!NOTE]
 > **Latest Release & Active Branches**
-> - **Latest Release (`v20261224`):** https://github.com/flynnsbit/z486_MiSTer/releases/tag/v20261224
-> - **`eXoDOS` Core Branch (this README):** [flynnsbit/z486_MiSTer (`exodos-native`)](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-native)
-> - **`eXoWin3x` S3-Accel Core Branch:** [flynnsbit/z486_MiSTer (`exodos-win3x-s3accel`)](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-win3x-s3accel)
-> - **`z486` CPU Submodule Branch:** [flynnsbit/z486 (`exodos-s3-mmio`)](https://github.com/flynnsbit/z486/tree/exodos-s3-mmio)
+> - **Latest Release (`v20261230` — 8-stage DDR3):** https://github.com/flynnsbit/z486_MiSTer/releases/tag/v20261230
+> - **`eXoDOS` Core Branch (default / this README):** [flynnsbit/z486_MiSTer (`exodos-native`)](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-native) / [`exodos-20261228`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-20261228)
+> - **`eXoWin3x` S3-Accel Core Branch:** [flynnsbit/z486_MiSTer (`exowin3x-20261228`)](https://github.com/flynnsbit/z486_MiSTer/tree/exowin3x-20261228) *(legacy 6-stage SDRAM branch: [`exodos-win3x-s3accel`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-win3x-s3accel))*
+> - **`z486` 8-Stage CPU Submodule Branch:** [flynnsbit/z486 (`exodos-20261228`)](https://github.com/flynnsbit/z486/tree/exodos-20261228)
 > - **Unified `MiSTer_exo` Main Branch:** [flynnsbit/Main_MiSTer (`exowin3x-zip-loader`)](https://github.com/flynnsbit/Main_MiSTer/tree/exowin3x-zip-loader)
-> - *Forked from [janisc/z486_MiSTer](https://github.com/janisc/z486_MiSTer) (`native-vga`), [nand2mario/z486_MiSTer](https://github.com/nand2mario/z486_MiSTer), [nand2mario/z486](https://github.com/nand2mario/z486), and [MiSTer-devel/Main_MiSTer](https://github.com/MiSTer-devel/Main_MiSTer).*
+> - *Forked from [janisc/z486_MiSTer](https://github.com/janisc/z486_MiSTer) (`native-vga`), [nand2mario/z486_MiSTer](https://github.com/nand2mario/z486_MiSTer) (`20261228`), [nand2mario/z486](https://github.com/nand2mario/z486) (`20261228`), and [MiSTer-devel/Main_MiSTer](https://github.com/MiSTer-devel/Main_MiSTer).*
 
 ---
 
@@ -30,22 +30,23 @@ Verified directly on real MiSTer Cyclone V silicon (**`v20261224`**):
   - Auto-detects Windows 3.1 `S3TRIO.DRV` vs `S3VSND.DRV`, applies an in-memory 2-byte `RUNEXIT.EXE` fix, handles hybrid Mac/PC CDs, and mirrors VBIOS to dual DDR3 addresses (`0x300C0000` + `0x30100000`).
 
 ### 2. New FPGA Hardware & RTL Upgrades (`z486_MiSTer` + `z486`)
-Because Cyclone V (`41,910` ALMs) cannot fit both Gravis UltraSound and S3 2D acceleration simultaneously, the release ships **two dedicated `85.0 / 42.5 MHz` split-clock cores** (both closed at **`0.000` Hold / Recovery / Removal / MPW TNS across all 9 clock domains**):
+Because Cyclone V (`41,910` ALMs) cannot fit both Gravis UltraSound and S3 2D acceleration simultaneously, the release ships **two dedicated `85.0 / 42.5 MHz` split-clock cores** (both running guest RAM on **64-bit HPS DDR3 with zero SDRAM daughterboard required**, and both closed at **`0.000` Hold / Recovery / Removal / MPW TNS across all 4 corners and all 9 clock domains**):
 
-- **`eXoDOS` Core ([`exodos-native`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-native)):**
-  - 85 MHz `z486` (16 KB L1I/L1D, GShare branch predictor, pipelined 64-bit x87 FPU, BRAM PM ROM, CPUID).
-  - OSD-selectable **S3 Trio64 / ET4000AX / S3 Vision864 / VGA** with direct DDR3 VBIOS loader.
-  - Coexisting **Sound Blaster 16 (`A220 I7 D1 H5 P330 T6`) + Gravis UltraSound (`ULTRASND=240,3,3,5,5`) + OPL3 + MPU-401 / MT32-Pi + Redbook CD-Audio**.
-- **`eXoWin3x` Core ([`exodos-win3x-s3accel`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-win3x-s3accel)):**
-  - Dedicated Windows 3.1 core trading GUS & 15 kHz TV downscaling for full **S3 Vision864 / Trio64 8514/A 2D hardware acceleration (`s3_accel.sv`)** (I/O + MMIO + `PIX_TRANS` + 512-entry M10K FIFO + parallel QWORD fills) and **64×64 2bpp hardware cursor** up to `1024×768` (8/15/16/24/32bpp) + SB16.
+- **`eXoDOS` Core ([`exodos-20261228`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-20261228) / [`exodos-native`](https://github.com/flynnsbit/z486_MiSTer/tree/exodos-native)):**
+  - 85 MHz 8-stage `z486` (macro-fusion, 16 KB 64B VIPT L1I/L1D caches, 512-entry M10K BTB, compact single-ALU x87 FPU, BRAM PM ROM, CPUID) backed by 64-bit HPS DDR3 (`ddr3_guest_backend.sv`, up to 128 MB, zero SDRAM required).
+  - Full `ascal` polyphase scaling + OSD-selectable **S3 Trio64 / ET4000AX / S3 Vision864 / VGA** with direct DDR3 VBIOS loader.
+  - Coexisting **Sound Blaster 16 (`A220 I7 D1 H5 P330 T6`) + Gravis UltraSound (`ULTRASND=240,3,3,5,5`) + OPL3 + MPU-401 / MT32-Pi + Redbook CD-Audio** (HDMI, analog, and TOSLINK audio native in FPGA).
+- **`eXoWin3x` Core ([`exowin3x-20261228`](https://github.com/flynnsbit/z486_MiSTer/tree/exowin3x-20261228)):**
+  - Dedicated Windows 3.1 core trading GUS & polyphase filters (`MISTER_NEAREST_ONLY=1`) for full **S3 Vision864 / Trio64 8514/A 2D hardware acceleration (`s3_accel.sv`)** (I/O + MMIO + `PIX_TRANS` + 512-entry M10K FIFO + parallel QWORD fills) and **64×64 2bpp hardware cursor** up to `1024×768` (8/15/16/24/32bpp) + SB16 + 64-bit HPS DDR3 guest RAM.
 - **Hardware Pause in OSD (`status[101]`, default On):**
   - Clean instruction-boundary CPU freeze (`cpu_throttle.sv` `EX_IDLE` hold), PIT freeze, and audio mute whenever the MiSTer OSD (`Win+F12` / `F12`) is open, keeping VGA scanout and `hps_io`/IDE live so switching games/drives never corrupts open filesystems.
 - **Key RTL & CPU Fixes:**
+  - **64-bit HPS DDR3 Guest RAM (`ddr3_guest_backend.sv`):** Maps up to 128 MB of guest physical RAM at `0x2800_0000..0x2FFF_FFFF` (cleanly separated from `ascal`, SHMEM, GUS, and SVGA VRAM) with a 4-entry 64-bit write-combining FIFO and split-burst critical-word-first 64B cache-line fills.
   - **SB16 DSP `0x22A` destructive-read fix (`iobus_adapter.sv`):** Latches `io_readdata` on cycle `T+2` before `opl_wait` ISA pacing countdown so DSP version `04.05` and read streams are never corrupted.
   - **GUS GF1 `chan_cmp_l2` IRQ-clear fix (`gf1.v`):** Eliminates wave/ramp IRQ clear shoot-through in DOOM/DMX GUS drivers.
-  - **S3 & VGA video fixes (`vga.v`, `svga_linebuf.sv`, `main_memory.sv`):** S3 Mode 13h ET4000 `0x3CD`/`0x3CB`/`ATC 16h–17h` register gating (*Alien Carnage*), `CR42[5]` interlaced VBE `1024×768` progressive deinterlacing (*Afterlife*), 1px right-edge (`dotdiv` phase) & top-row (`CR16=0`) blanking fixes, and uncached upper-device-page / `>= 4 MB` VRAM sizing fixes.
+  - **S3 & VGA video fixes (`vga.v`, `svga_linebuf.sv`, `main_memory.sv`):** S3 Mode 13h ET4000 `0x3CD`/`0x3CB`/`ATC 16h–17h` register gating (*Alien Carnage*), `CR42[5]` interlaced VBE `1024×768` progressive deinterlacing (*Afterlife*), 1px right-edge (`dotdiv` phase) & top-row (`CR16=0`) blanking fixes, and uncached `>= 128 MB` S3 LFB/MMIO + `>= 4 MB` VRAM sizing fixes.
   - **7 OPL3 RTL fixes:** Bank 1 4-op `connection_sel[5]`, timer `irq_rst`/`start_timer`, vibrato rate & signed phase, pipelined AM tremolo, and `NEW=0` +6 dB gain fix.
-  - **`z486` CPU fixes (`flynnsbit/z486@2ae41f1`):** V86 → Ring-0 expand-down `TSS.SS0` stack check fix in `pseq_ss_tss` (Origin `JEMM`: *Wing Commander III/IV*, *Privateer*, *Pacific Strike*) and 16-bit stack back-to-back `POP [ESP+disp]` EA hazard fix (`X-32VM`: *Comanche 3*, *Ishar 3*, *Noctropolis*, *Pirates! Gold*).
+  - **`z486` 8-stage CPU fixes (`flynnsbit/z486@77272c9`):** V86 → Ring-0 expand-down `TSS.SS0` stack check fix in `pseq_ss_tss` (Origin `JEMM`: *Wing Commander III/IV*, *Privateer*, *Pacific Strike*), upstream 16-bit stack `POP [ESP+disp]` EA hazard fix (`pop16_sp_haz`, `X-32VM`: *Comanche 3*, *Ishar 3*, *Noctropolis*, *Pirates! Gold*), and S3 8514/A I/O port store-drain exemption.
 
 ### 3. Open-Source DOSBox-Parity Guest Utilities (`exo_oss_tools.zip` → `Z:\`)
 Native open-source guest utilities built into `Z:\` allow untouched eXoDOS / eXoWin3x `run.bat` scripts to talk directly to the MiSTer core just like DOSBox:
@@ -69,14 +70,14 @@ Native open-source guest utilities built into `Z:\` allow untouched eXoDOS / eXo
    ```
    *(If you only want eXoWin3x, use `[flynnsbit/exowin3x]` with `https://raw.githubusercontent.com/flynnsbit/z486_MiSTer/exodos-win3x-s3accel/downloader/exowin3x.json.zip`.)*
 
-2. Run **Scripts → `downloader`** (or `update_all`) on your MiSTer. This installs the open-source core files:
-   - `/media/fat/_Computer/eXoDOS_20261224.rbf` — eXoDOS FPGA core (S3 Trio64/ET4000AX + SB16 + GUS + OSD Pause)
-   - `/media/fat/_Computer/eXoWin3x_20261224.rbf` — eXoWin3x FPGA core (S3 Vision864/Trio64 2D Accel + HGC + SB16 + OSD Pause)
+2. Run **Scripts → `downloader`** (or `update_all`) on your MiSTer. This installs the open-source core files (no SDRAM daughterboard required):
+   - `/media/fat/_Computer/eXoDOS_20261230.rbf` — eXoDOS 8-stage DDR3 FPGA core (S3 Trio64/ET4000AX + SB16 + GUS + OSD Pause)
+   - `/media/fat/_Computer/eXoWin3x_20261230.rbf` — eXoWin3x 8-stage DDR3 FPGA core (S3 Vision864/Trio64 2D Accel + HGC + SB16 + OSD Pause)
    - `/media/fat/MiSTer_exo` — unified Direct-`.zip` Main binary *(leaves stock `/media/fat/MiSTer` untouched)*
    - `/media/fat/games/Z486/boot0.rom` — LGPL Bochs system BIOS *(existing file preserved)*
    - `/media/fat/games/Z486/exo_oss_tools.zip` — open-source `Z:\` tools, FreeDOS MBR, `vbr_fat16.bin`, and open-source DOS drivers
 
-*(Prefer manual install? Download the open-source assets directly from [**Releases (`v20261224`)**](https://github.com/flynnsbit/z486_MiSTer/releases/latest) into the same paths under `/media/fat/`.)*
+*(Prefer manual install? Download the open-source assets directly from [**Releases (`v20261230`)**](https://github.com/flynnsbit/z486_MiSTer/releases/latest) into the same paths under `/media/fat/`.)*
 
 ### Step 2: Generate Your Local VGA ROMs & Base Containers (`scripts/build_exo_assets.py`)
 
@@ -106,7 +107,7 @@ python3 scripts/build_exo_assets.py \
 
 > [!TIP]
 > - Run with `--exodos` alone (omitting `--dos-source`) to extract just the 3 VGA BIOS ROMs from your eXoDOS folder.
-> - Pass `--oss-tools /path/to/exo_oss_tools.zip` to run completely offline (otherwise the script fetches `exo_oss_tools.zip` from `v20261224` automatically).
+> - Pass `--oss-tools /path/to/exo_oss_tools.zip` to run completely offline (otherwise the script fetches `exo_oss_tools.zip` from `v20261230` automatically).
 
 ### Step 3: Scope `MiSTer_exo` in `/media/fat/MiSTer.ini`
 
