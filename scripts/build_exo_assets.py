@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
 DEFAULT_OSS_TOOLS_URL = (
-    "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261224/exo_oss_tools.zip"
+    "https://github.com/flynnsbit/z486_MiSTer/releases/download/v20261230/exo_oss_tools.zip"
 )
 
 # Verified W3XSTART patch for MS-DOS 7.1 (Win95 OSR2 / Win98SE) IO.SYS so
