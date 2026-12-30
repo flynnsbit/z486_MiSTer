@@ -22,28 +22,39 @@ set_global_assignment -name POWER_PRESET_COOLING_SOLUTION "23 MM HEAT SINK WITH 
 set_global_assignment -name POWER_BOARD_THERMAL_MODEL "NONE (CONSERVATIVE)"
 set_global_assignment -name TIMEQUEST_MULTICORNER_ANALYSIS OFF
 # BEGIN build_profile.py settings
-# Active profile: production
-# 85 MHz clk_cpu / 42.5 MHz clk_soc, 180 deg SDRAM, area-aware high-perf fit (GUS silicon margin), HW debug off
+# Active profile: 85mhz
+# 85 MHz clk_cpu / 42.5 MHz clk_soc / 85 MHz clk_vga, DDR3 guest RAM, speed+EXTRA phys-synth, HW debug off
 set_global_assignment -name OPTIMIZATION_MODE "HIGH PERFORMANCE EFFORT"
 set_global_assignment -name ALLOW_POWER_UP_DONT_CARE ON
 set_global_assignment -name OPTIMIZE_POWER_DURING_FITTING OFF
 set_global_assignment -name OPTIMIZE_POWER_DURING_SYNTHESIS OFF
-set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
-set_global_assignment -name QII_AUTO_PACKED_REGISTERS "MINIMIZE AREA"
-set_global_assignment -name ALM_REGISTER_PACKING_EFFORT HIGH
+set_global_assignment -name FITTER_EFFORT "AUTO FIT"
+set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 1.0
+set_global_assignment -name QII_AUTO_PACKED_REGISTERS AUTO
+set_global_assignment -name ALM_REGISTER_PACKING_EFFORT MEDIUM
 set_global_assignment -name FINAL_PLACEMENT_OPTIMIZATION ALWAYS
 set_global_assignment -name ENABLE_BENEFICIAL_SKEW_OPTIMIZATION ON
 set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC ON
-set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA ON
-set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF
-set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION OFF
+set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF
+set_global_assignment -name PHYSICAL_SYNTHESIS_EFFORT EXTRA
+set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING ON
+set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION ON
+set_global_assignment -name PHYSICAL_SYNTHESIS_ASYNCHRONOUS_SIGNAL_PIPELINING ON
+set_global_assignment -name MUX_RESTRUCTURE ON
+set_global_assignment -name SYNTH_GATED_CLOCK_CONVERSION ON
+set_global_assignment -name ECO_OPTIMIZE_TIMING ON
+set_global_assignment -name PERIPHERY_TO_CORE_PLACEMENT_AND_ROUTING_OPTIMIZATION ON
+set_global_assignment -name PRE_MAPPING_RESYNTHESIS ON
+set_global_assignment -name ADV_NETLIST_OPT_SYNTH_WYSIWYG_REMAP ON
 set_global_assignment -name REMOVE_REDUNDANT_LOGIC_CELLS ON
 set_global_assignment -name ROUTER_TIMING_OPTIMIZATION_LEVEL MAXIMUM
+set_global_assignment -name ROUTER_LCELL_INSERTION_AND_LOGIC_DUPLICATION ON
+set_global_assignment -name ROUTER_REGISTER_DUPLICATION ON
 set_global_assignment -name ROUTER_CLOCKING_TOPOLOGY_ANALYSIS ON
 set_global_assignment -name FITTER_AGGRESSIVE_ROUTABILITY_OPTIMIZATION ALWAYS
 set_global_assignment -name OPTIMIZE_HOLD_TIMING "ALL PATHS"
 set_global_assignment -name OPTIMIZE_MULTI_CORNER_TIMING ON
-set_global_assignment -name SEED 7
+set_global_assignment -name SEED 3
 # END build_profile.py settings
 set_global_assignment -name VERILOG_MACRO "Z486_QUARTUS_M10K_UCODE=1"
 set_global_assignment -name VERILOG_MACRO "Z486_ALTERA_ALU=1"
@@ -58,6 +69,8 @@ set_global_assignment -name VERILOG_MACRO "MISTER_FB_PALETTE=1"
 # with upstream 20261207 the design is at the device's limit even without the hardware debugger. A 31 kHz
 # raster cannot use that encoder, and MiSTer has no colour-carrier settings for this core's 15 kHz TV raster.
 set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_YC=1"
+set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ADAPTIVE=1"
+set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ALSA=1"
 # The dot-clock PLL's output counter is pinned to the position the reconfiguration core writes: the cut-down
 # core (sys/pll_cfg/pll_cfg_hdmi.v, used by src/soc/dot_pll_cfg.v) addresses one physical counter, the one at
 # Y5, where the fitter also puts the HDMI PLL's. Left to itself the fitter chose Y7 for the dot clock with
@@ -300,8 +313,9 @@ set_global_assignment -name SYSTEMVERILOG_FILE z486_mister.sv
 set_global_assignment -name MIF_FILE src/z486/dispatch_op.mif
 set_global_assignment -name MIF_FILE src/z486/dispatch_grp.mif
 set_global_assignment -name MIF_FILE src/z486/ucode.mif
-set_global_assignment -name MIF_FILE src/z486/x87/x87_ucode.mif
-set_global_assignment -name MIF_FILE src/z486/x87/x87_command_decode.mif
+set_global_assignment -name MIF_FILE src/z486/x87/x87_fpu_ucode.mif
+set_global_assignment -name MIF_FILE src/z486/x87/x87_fpu_disp.mif
+set_global_assignment -name MIF_FILE src/z486/x87/x87_fpu_kon.mif
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/z486_pkg.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/z486_roms.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/cpu_throttle.sv
@@ -319,17 +333,8 @@ set_global_assignment -name SYSTEMVERILOG_FILE src/z486/l1_cache.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/l1_icache.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/paging_tlb.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/paging_walker.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_pkg.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_ucode_pkg.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_ucode_rom.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_sequencer.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_executor.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_fp_div.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_fp_mul.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_fp_add.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_transfer_fifo.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_command_rom.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_control.sv
+set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_fpu_pkg.sv
+set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_fpu.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/z486.sv
 
 
@@ -361,24 +366,35 @@ set_global_assignment -name SYSTEMVERILOG_FILE src/z486/z486.sv
 
 
 
-# Area optimization on slow 45 MHz ISA / audio / OSD peripherals (keeps 90 MHz CPU/SDRAM/DDR3 at SPEED)
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|floppy:floppy"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|dma:dma"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|sound:sound"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|rtc:rtc"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|ps2:ps2"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|pit:pit"
+# Area optimization on slow 45 MHz ISA / audio / OSD peripherals
+# (keeps 90 MHz CPU at SPEED, global MINIMIZE AREA register packing for Cyclone V fit)
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|hps_io:hps_io"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|joystick:joystick"
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|pic:pic"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|iobus_adapter:iobus_adapter"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|hps_ext:hps_ext"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|cdda:cdda_inst"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|sb_volume:sb_volume_inst"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "mcp23009:mcp23009"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "pll_cfg_hdmi:pll_cfg_hdmi"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "pll_hdmi_adj:pll_hdmi_adj"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|dma:dma"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|floppy:floppy"
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|ide:ide0"
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|ide:ide1"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|joystick:joystick"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|pit:pit"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|ps2:ps2"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|rtc:rtc"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|sound:sound"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|vga:vga_inst"
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "audio_out:audio_out"
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "osd:vga_osd"
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "osd:hdmi_osd"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|hps_io:hps_io"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|vga:vga_inst"
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "alsa:alsa"
 
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE SPEED -to "emu:emu|system:core|z486:z486_cpu"
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE BALANCED -to "emu:emu|system:core|gus:g_gus.gus"
+set_instance_assignment -name GLOBAL_SIGNAL "GLOBAL CLOCK" -to "emu:emu|system:core|cpu_reset_n"
+set_instance_assignment -name GLOBAL_SIGNAL "GLOBAL CLOCK" -to "emu:emu|reset_sync_r[2]"
+set_instance_assignment -name GLOBAL_SIGNAL "GLOBAL CLOCK" -to "emu:emu|system:core|rst_soc[1]"
 set_instance_assignment -name PARTITION_HIERARCHY root_partition -to | -section_id Top

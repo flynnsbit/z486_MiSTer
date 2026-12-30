@@ -12,7 +12,7 @@
 //   - OP_PT Color:    64-bit QWORD write-combining across consecutive PIX_TRANS writes
 //   - Cooperative yield_req pauses streaming immediately when svga_linebuf needs DDR3.
 
-(* altera_attribute = "-name OPTIMIZATION_TECHNIQUE BALANCED; -name QII_AUTO_PACKED_REGISTERS AUTO" *)
+(* altera_attribute = "-name OPTIMIZATION_TECHNIQUE AREA" *)
 module s3_accel #(
     parameter [28:0] FB_BASE_WORDS = 29'h07F0_0000 // byte address 0x3F80_0000 >> 3
 ) (

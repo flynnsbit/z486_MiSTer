@@ -47,7 +47,7 @@ module tb_main_memory_svga #(parameter ENABLE_SHARED_MAILBOX = 0);
     logic [6:0] vga_rd_seg = 7'h12;
     logic vga_fb_en = 1;
     logic vga_lfb_en = 0;
-    logic [9:0] vga_lfb_base = 10'h03E;
+    logic [9:0] vga_lfb_base = 0;
     logic s3_mmio_en = 0;
     logic s3_new_mmio_en = 0;
     logic s3_accel_busy = 0;
@@ -258,6 +258,15 @@ module tb_main_memory_svga #(parameter ENABLE_SHARED_MAILBOX = 0);
             #1;
         end while (!cpu_ready);
 
+        @(negedge clk);
+        cpu_valid = 0;
+        if (!fb_ddram_we) begin
+            do begin
+                @(posedge clk);
+                #1;
+            end while (!fb_ddram_we);
+        end
+
         if (fb_ddram_addr !== 29'h07F1_0010)
             $fatal(1, "planar SVGA write address mismatch: %08x", fb_ddram_addr);
         if (fb_ddram_be !== 8'hA0)
@@ -265,8 +274,8 @@ module tb_main_memory_svga #(parameter ENABLE_SHARED_MAILBOX = 0);
         if (fb_ddram_din !== 64'h4433_2211_0000_0000)
             $fatal(1, "planar SVGA latch data mismatch: %016x", fb_ddram_din);
 
-        @(negedge clk);
-        cpu_valid = 0;
+        @(posedge clk);
+        #1;
         $display("PASS: planar SVGA write mode 1 copies all four VGA latches");
 
         // A larger physical SDRAM module must not leak past the guest RAM

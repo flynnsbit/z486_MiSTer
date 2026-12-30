@@ -18,19 +18,23 @@ from pathlib import Path
 obj_dir, prefix, out_path = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
 
 MEMBER = re.compile(
-    r"^\s*(?:CData|SData|IData|QData|EData|VlWide<\d+>|VlUnpacked<.*>)(?:/\*[^*]*\*/)?\s+(\w+);\s*$")
+    r"^\s*(?:::)?(?:CData|SData|IData|QData|EData|VlWide<\d+>|VlUnpacked<.*>)(?:/\*[^*]*\*/)?\s+(\w+);\s*$")
 PORT = re.compile(r"^\s*VL_(?:IN|OUT|INOUT)(?:8|16|64|W)?\((\w+),")
 # Scheduler bookkeeping that is not design state.
 SKIP = re.compile(r"z486_cpu|^__V(?:stl|ico|act|nba|m_|Didinit|DidInit)|IterCount")
 
 
 def members(header):
-    names = []
+    items = []
     for line in header.read_text().splitlines():
-        m = MEMBER.match(line) or PORT.match(line)
+        m = MEMBER.match(line)
         if m and not SKIP.search(m.group(1)):
-            names.append(m.group(1))
-    return names
+            items.append((m.group(1), False))
+            continue
+        p = PORT.match(line)
+        if p and not SKIP.search(p.group(1)):
+            items.append((p.group(1), True))
+    return items
 
 
 def class_header(cls):
@@ -64,8 +68,9 @@ lines += [
 ]
 count = 0
 for expr, cls, label in classes:
-    for name in members(class_header(cls)):
-        lines.append(f'    out.push_back({{"{label}.{name}", &{expr}->{name}, sizeof({expr}->{name})}});')
+    for name, is_port in members(class_header(cls)):
+        ref = f"tb->{name}" if (is_port and cls == root_cls) else f"{expr}->{name}"
+        lines.append(f'    out.push_back({{"{label}.{name}", &{ref}, sizeof({ref})}});')
         count += 1
 lines.append("}")
 out_path.write_text("\n".join(lines) + "\n")

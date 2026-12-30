@@ -14,6 +14,7 @@
 
 module iobus_adapter #(
     parameter integer CLOCK_RATE_HZ = 50_000_000,
+    parameter bit     SPLIT_SOC_CLK = 1'b0,
     // 8 MHz ISA: six BCLKs for an 8-bit transfer, plus six BCLKs
     // of command recovery (a conservative, programmable chipset timing).
     parameter integer OPL_ISA_BCLKS = 12
@@ -51,6 +52,7 @@ module iobus_adapter #(
 
     // VGA/SVGA posted write FIFO active indicator (orders VGA I/O 0x3B0-0x3DF after writes)
     input              vga_wr_pending,
+    output wire        iobus_busy,
 
     // S3 8514/A 32-bit native I/O accelerator port (0x42E8..0xFEE8)
     input              s3_accel_en,
@@ -125,7 +127,13 @@ function automatic is_isa_paced_port(input [15:0] port_addr);
     end
 endfunction
 
-reg        was_active;   // Guard: prevent re-triggering until CPU deasserts IO signals
+// Guard against re-triggering on the single cycle after cpu_io_ready in 1:1
+// clock mode. In 2:1 SPLIT_SOC_CLK mode, io_bus_resp_ready fires on the !soc_ph
+// half-cycle strictly BEFORE the next clk_soc edge, so any request asserted on
+// the next clk_soc edge is already a new transaction (setting was_active there
+// would deadlock back-to-back I/O instructions).
+reg        was_active;
+assign     iobus_busy = (state != S_IDLE);
 
 // Combinational: port address
 wire [15:0] base_port = {cpu_addr, 2'b00};
@@ -189,7 +197,7 @@ always @(posedge clk) begin
         case (state)
             S_IDLE: begin
                 if (was_active && (cpu_io_rd || cpu_io_wr))
-                    was_active <= 1'b1;
+                    was_active <= !SPLIT_SOC_CLK;
                 else if (was_active)
                     was_active <= 1'b0;
                 else if ((cpu_io_rd || cpu_io_wr) && !vga_io_hold) begin
@@ -273,7 +281,7 @@ always @(posedge clk) begin
                 end else begin
                     cpu_dout <= read_accum;
                     cpu_io_ready <= 1'b1;
-                    was_active <= 1'b1;
+                    was_active <= !SPLIT_SOC_CLK;
                     state <= S_IDLE;
                 end
             end
@@ -294,7 +302,7 @@ always @(posedge clk) begin
                 end else begin
                     cpu_dout <= cap_done ? read_accum : {read_accum[31:8], io_readdata};
                     cpu_io_ready <= 1'b1;
-                    was_active <= 1'b1;
+                    was_active <= !SPLIT_SOC_CLK;
                     state <= S_IDLE;
                 end
             end
@@ -336,7 +344,7 @@ always @(posedge clk) begin
                 end else begin
                     cpu_dout <= read_accum;
                     cpu_io_ready <= 1'b1;
-                    was_active <= 1'b1;
+                    was_active <= !SPLIT_SOC_CLK;
                     state <= S_IDLE;
                 end
             end
@@ -355,7 +363,7 @@ always @(posedge clk) begin
                 end else begin
                     cpu_dout <= cap_done ? read_accum : {read_accum[31:16], io_readdata, read_accum[7:0]};
                     cpu_io_ready <= 1'b1;
-                    was_active <= 1'b1;
+                    was_active <= !SPLIT_SOC_CLK;
                     state <= S_IDLE;
                 end
             end
@@ -393,7 +401,7 @@ always @(posedge clk) begin
                 end else begin
                     cpu_dout <= read_accum;
                     cpu_io_ready <= 1'b1;
-                    was_active <= 1'b1;
+                    was_active <= !SPLIT_SOC_CLK;
                     state <= S_IDLE;
                 end
             end
@@ -410,7 +418,7 @@ always @(posedge clk) begin
                 end else begin
                     cpu_dout <= cap_done ? read_accum : {read_accum[31:24], io_readdata, read_accum[15:0]};
                     cpu_io_ready <= 1'b1;
-                    was_active <= 1'b1;
+                    was_active <= !SPLIT_SOC_CLK;
                     state <= S_IDLE;
                 end
             end
@@ -444,7 +452,7 @@ always @(posedge clk) begin
                 end else begin
                     cpu_dout <= read_accum;
                     cpu_io_ready <= 1'b1;
-                    was_active <= 1'b1;
+                    was_active <= !SPLIT_SOC_CLK;
                     state <= S_IDLE;
                 end
             end
@@ -459,7 +467,7 @@ always @(posedge clk) begin
                 end else begin
                     cpu_dout <= cap_done ? read_accum : {io_readdata, read_accum[23:0]};
                     cpu_io_ready <= 1'b1;
-                    was_active <= 1'b1;
+                    was_active <= !SPLIT_SOC_CLK;
                     state <= S_IDLE;
                 end
             end
@@ -495,14 +503,14 @@ always @(posedge clk) begin
                     if (!s3_io_wait) begin
                         s3_io_req    <= 1'b0;
                         cpu_io_ready <= 1'b1;
-                        was_active   <= 1'b1;
+                        was_active   <= !SPLIT_SOC_CLK;
                         state        <= S_IDLE;
                     end
                 end else if (s3_io_rvalid) begin
                     s3_io_req    <= 1'b0;
                     cpu_dout     <= s3_io_rdata;
                     cpu_io_ready <= 1'b1;
-                    was_active   <= 1'b1;
+                    was_active   <= !SPLIT_SOC_CLK;
                     state        <= S_IDLE;
                 end
             end

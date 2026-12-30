@@ -122,17 +122,17 @@ module emu
 localparam CLOCK_RATE_HZ = 85_000_000;
 localparam SOC_CLOCK_RATE_HZ = CLOCK_RATE_HZ / 2;
 // Native SVGA dot-clock fork runs pll_video up to 75.02 MHz (dotclk_ce requires clk_vga > dotclk)
-// and svga_linebuf shares the 90 MHz DDR3 clock domain, so keep clk_vga at clk_sys (90 MHz)
-// while the VGA register/VRAM CPU-facing side and all ISA SoC peripherals run on clk_soc (45 MHz).
-localparam VGA_CLOCK_RATE_HZ = CLOCK_RATE_HZ;
+// and svga_linebuf shares the 85 MHz DDR3 clock domain, so keep clk_vga at clk_sys (85 MHz)
+// while the VGA register/VRAM CPU-facing side and all ISA SoC peripherals run on clk_soc (42.5 MHz).
+localparam VGA_CLOCK_RATE_HZ = 85_000_000;
 `ifdef Z486_DISABLE_HW_DEBUG
 localparam bit ENABLE_HW_DEBUG = 1'b0;
 `else
 localparam bit ENABLE_HW_DEBUG = 1'b0;
 `endif
-localparam DCACHE_SET_BITS = 8;   // dcache size: 8 = 16KB, 7 = 8KB (4 ways x 16B/line, backed by L2)
-localparam DCACHE_LINE_WRAP = 1'b1; // the SDRAM backend wraps line reads (critical word first)
-localparam ICACHE_SET_BITS = 8;   // icache size: 8 = 16KB, 7 = 8KB (backed by L2)
+localparam DCACHE_SET_BITS = 8;   // dcache size: 8 = 16KB (64 sets x 4 ways x 64B, backed by 64-bit DDR3)
+localparam DCACHE_LINE_WRAP = 1'b1; // the DDR3 backend wraps 64B line reads via split-burst CWF
+localparam ICACHE_SET_BITS = 8;   // icache size: 8 = 16KB (128 sets x 2 ways x 64B)
 localparam ENABLE_X87 = 1'b1;     // Experimental x87 sidecar build
 localparam ENABLE_CMS = 1'b0;     // Save about 1K ALMs; OPL2/3 remains available.
 
@@ -784,8 +784,15 @@ wire        core_mem1_ready;
 wire        core_ddram_rd;
 wire        core_ddram_we;
 wire  [7:0] core_ddram_burstcnt;
+wire [28:0] core_ddram_addr;
+wire [63:0] core_ddram_din;
+wire  [7:0] core_ddram_be;
+wire [63:0] core_ddram_dout;
+wire        core_ddram_dout_ready;
 wire        core_ddram_busy;
-assign DDRAM_BURSTCNT = core_ddram_burstcnt;
+wire        fb_ddram_rd;
+wire        fb_ddram_we;
+wire        fb_ddram_busy;
 
 wire        dbg_mem2_valid;
 wire        dbg_mem2_ready;
@@ -878,10 +885,10 @@ z486_hw_debug #(
 	.core_ddram_we       (core_ddram_we),
 	.core_ddram_burstcnt (core_ddram_burstcnt),
 	.core_ddram_busy     (core_ddram_busy),
-	.bus_ddram_rd        (DDRAM_RD),
-	.bus_ddram_we        (DDRAM_WE),
-	.bus_ddram_busy      (DDRAM_BUSY),
-	.bus_ddram_dout_ready(DDRAM_DOUT_READY),
+	.bus_ddram_rd        (fb_ddram_rd),
+	.bus_ddram_we        (fb_ddram_we),
+	.bus_ddram_busy      (fb_ddram_busy),
+	.bus_ddram_dout_ready(core_ddram_dout_ready),
 	.cpu_dbg_sel         (hw_dbg_sel),
 	.cpu_dbg_data        (hw_dbg_data),
 	.cpu_cs              (core_cpu_cs),
@@ -900,15 +907,11 @@ z486_hw_debug #(
 	.cpu_fetch_eip       (hw_dbg_fetch_eip)
 );
 
-split_sdram_backend #(
-	.FREQ(CLOCK_RATE_HZ),
-	.HAS_DQM(1'b0),
-	.FAST_GRADE(1'b1)
+ddr3_guest_backend #(
+	.GUEST_WIN_PREFIX(5'b00101) // 0x2800_0000..0x2FFF_FFFF (128 MiB)
 ) de10_guest_memory (
 	.clk(clk_sys),
 	.reset(reset_sync_r[2]),
-	.refresh_allowed(1'b1),
-	.sdram_size(sdram_sz[1:0]),
 	.busy(guest_mem_busy),
 	.mem0_valid(guest_mem0_valid),
 	.mem0_ready(guest_mem0_ready),
@@ -936,16 +939,44 @@ split_sdram_backend #(
 	.mem2_addr(dbg_mem2_addr),
 	.mem2_dout(dbg_mem2_dout),
 	.mem2_resp_valid(dbg_mem2_resp_valid),
-	.sdram_dq(SDRAM_DQ),
-	.sdram_a(SDRAM_A),
-	.sdram_ba(SDRAM_BA),
-	.sdram_dqm({SDRAM_DQMH, SDRAM_DQML}),
-	.sdram_nwe(SDRAM_nWE),
-	.sdram_nras(SDRAM_nRAS),
-	.sdram_ncas(SDRAM_nCAS),
-	.sdram_ncs(SDRAM_nCS),
-	.sdram_cke(SDRAM_CKE)
+	.fb_ddram_addr(core_ddram_addr),
+	.fb_ddram_burstcnt(core_ddram_burstcnt),
+	.fb_ddram_busy(fb_ddram_busy),
+	.fb_ddram_dout(core_ddram_dout),
+	.fb_ddram_dout_ready(core_ddram_dout_ready),
+	.fb_ddram_rd(fb_ddram_rd),
+	.fb_ddram_din(core_ddram_din),
+	.fb_ddram_be(core_ddram_be),
+	.fb_ddram_we(fb_ddram_we),
+	.ddram_busy(DDRAM_BUSY),
+	.ddram_burstcnt(DDRAM_BURSTCNT),
+	.ddram_addr(DDRAM_ADDR),
+	.ddram_dout(DDRAM_DOUT),
+	.ddram_dout_ready(DDRAM_DOUT_READY),
+	.ddram_rd(DDRAM_RD),
+	.ddram_din(DDRAM_DIN),
+	.ddram_be(DDRAM_BE),
+	.ddram_we(DDRAM_WE)
 );
+
+// External SDRAM pins are unused (guest RAM is on 64-bit HPS DDR3).
+assign SDRAM_CKE  = 1'b0;
+assign SDRAM_A    = 13'd0;
+assign SDRAM_BA   = 2'd0;
+assign SDRAM_DQ   = 16'hZZZZ;
+assign SDRAM_DQML = 1'b1;
+assign SDRAM_DQMH = 1'b1;
+assign SDRAM_nCS  = 1'b1;
+assign SDRAM_nCAS = 1'b1;
+assign SDRAM_nRAS = 1'b1;
+assign SDRAM_nWE  = 1'b1;
+
+// Stage quasi-static OSD control settings into clk_sys so hps_io (clk_soc)
+// never drives CPU/memory control cones across the 2:1 clock boundary.
+reg [16:0] osd_cfg_sys_r;
+always @(posedge clk_sys) begin
+	osd_cfg_sys_r <= {status[55], status[116:115], status[100:98], status[97], status[96], status[95], configured_ram_size, status[37:32]};
+end
 
 // Clean hardware pause while MiSTer OSD menu is open (default On: ~status[101]).
 // Synchronized per clock domain; VGA scanout and hps_io/IDE stay live behind the OSD.
@@ -1036,12 +1067,12 @@ system #(
 
 	.ddram_busy          (core_ddram_busy),
 	.ddram_burstcnt      (core_ddram_burstcnt),
-	.ddram_addr          (DDRAM_ADDR),
-	.ddram_dout          (DDRAM_DOUT),
-	.ddram_dout_ready    (DDRAM_DOUT_READY),
+	.ddram_addr          (core_ddram_addr),
+	.ddram_dout          (core_ddram_dout),
+	.ddram_dout_ready    (core_ddram_dout_ready),
 	.ddram_rd            (core_ddram_rd),
-	.ddram_din           (DDRAM_DIN),
-	.ddram_be            (DDRAM_BE),
+	.ddram_din           (core_ddram_din),
+	.ddram_be            (core_ddram_be),
 	.ddram_we            (core_ddram_we),
 
 	.sd_clk              (dummy_sd_clk),
@@ -1120,13 +1151,13 @@ system #(
 	.dbg_avm_resp_valid  (),
 	.dbg_cpu_din_z       (),
 
-	.bootcfg             (status[37:32]),
-	.ram_size            (configured_ram_size),
+	.bootcfg             (osd_cfg_sys_r[5:0]),
+	.ram_size            (osd_cfg_sys_r[7:6]),
 	.uma_ram             (1'b0),
-	.cpu_speed_osd      (cpu_speed_osd),
-	.fast_off           (status[95]),
-	.cache_off          (status[96]),
-	.x87_off            (status[97]),
+	.cpu_speed_osd       (osd_cfg_sys_r[13:11]),
+	.fast_off            (osd_cfg_sys_r[8]),
+	.cache_off           (osd_cfg_sys_r[9]),
+	.x87_off             (osd_cfg_sys_r[10]),
 	.syscfg              (),
 
 	.video_ce            (core_ce_pixel),
@@ -1140,8 +1171,8 @@ system #(
 	.video_g             (core_g),
 	.video_b             (core_b),
 	.video_f60           (video_f60),
-	.video_card_mode     (status[116:115]),
-	.video_border        (status[55]),   // OSD "Border" (oN), aligned with ao486 (avoids 0MHz oJM preset bit 54); both outputs share one raster
+	.video_card_mode     (osd_cfg_sys_r[15:14]),
+	.video_border        (osd_cfg_sys_r[16]),   // OSD "Border" (oN), aligned with ao486 (avoids 0MHz oJM preset bit 54); both outputs share one raster
 	.video_tvmode        (tv15_en),
 	.video_vstretch      (tv15_en & ~status[126]), // OSD "TV frame rate" (O[126]): 60 Hz pads 70 Hz frames to 524 rows in TV mode
 	.video_vzoom         (tv15_en & status[125]),  // OSD "TV picture" (O[125]): Fill = every 5th display scanline twice (200 rows into 240 TV lines)
@@ -1634,7 +1665,7 @@ assign SD_MOSI       = 1'bz;
 assign SD_CS         = 1'bz;
 
 assign DDRAM_CLK     = clk_sys;
-assign SDRAM_CLK     = clk_sdram;
+assign SDRAM_CLK     = 1'b0;
 
 wire uart_midi_mode = (uart_mode != 8'd0);
 

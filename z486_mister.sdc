@@ -1,12 +1,23 @@
 derive_pll_clocks
 derive_clock_uncertainty
 
-# Reset/control-release paths are intentionally asynchronous.
-# Cut them so TimeQuest reports real datapaths.
+set clk_sys   {*|pll|pll_inst|altera_pll_i|*[0].*|divclk}
+set clk_soc   {*|pll|pll_inst|altera_pll_i|*[2].*|divclk}
+set clk_audio {pll_audio|pll_audio_inst|altera_pll_i|*[0].*|divclk}
+
+# Audio domain (24.576 MHz) uses internal CDC synchronizers to clk_soc/clk_sys.
+set_false_path -from [get_clocks $clk_audio] -to [get_clocks $clk_sys]
+set_false_path -from [get_clocks $clk_sys]   -to [get_clocks $clk_audio]
+set_false_path -from [get_clocks $clk_audio] -to [get_clocks $clk_soc]
+set_false_path -from [get_clocks $clk_soc]   -to [get_clocks $clk_audio]
+
+# Reset/control-release and quasi-static OSD configuration paths are asynchronous
+# to single-cycle CPU execution. Cut them so TimeQuest focuses on real datapaths.
 set_false_path -from [get_registers {*cpu_reset_n*}]
 set_false_path -from [get_registers {*reset_sync_r*}]
 set_false_path -from [get_registers {*reset_soc_r*}]
 set_false_path -from [get_registers {*boot_done*}]
+set_false_path -from [get_registers {*osd_cfg_sys_r*}]
 
 # The segmentation adder (seg_linear) reaches the early-read accept
 # (early_rd_present) only through the mem_linear_addr mux's complex/microcode

@@ -439,10 +439,12 @@ wire        iobus_ide_32;
 // IO bus adapter ready/dout (iobus_adapter runs on clk_soc; gate ready to 1 clk_sys pulse)
 wire [31:0] io_bus_dout;
 wire        io_bus_ready_soc;
+wire        iobus_busy;
 wire        cpu_vga_io_wr;
 wire        cpu_vga_io_ready;
 wire        vga_pio_write;
-wire        io_bus_ready = cpu_vga_io_ready | (SPLIT_SOC_CLK ? (io_bus_ready_soc && !soc_ph) : io_bus_ready_soc);
+wire        io_bus_resp_ready = SPLIT_SOC_CLK ? (io_bus_ready_soc && !soc_ph) : io_bus_ready_soc;
+wire        io_bus_ready = cpu_vga_io_ready | io_bus_resp_ready;
 
 // PIC INTA bridge signals
 wire [31:0] inta_din;
@@ -645,6 +647,7 @@ z486 #(
     .burstcount        (cpu_burstcount),
     .line_read         (cpu_line_read),
     .din               (cpu_din_z),
+    .mem_din           (boot_done ? avm_readdata : mm_dout),
     .line_din          (cpu_line_din),
     .dout              (cpu_dout_z),
     .valid             (cpu_valid),
@@ -697,9 +700,10 @@ assign cpu_din_z = cpu_inta ? inta_din :
 assign cpu_ready = cpu_inta ? inta_ready :
                    cpu_io_sig ? io_bus_ready :
                    mem_bus_ready;
-// resp_valid: read data available
+// resp_valid: read data available (write-only cpu_vga_io_ready never produces a read response ->
+// 100% severs ext_valid_r / ext_addr_r -> cpu_vga_io_wr -> l1_cache|wr_ready_cpu_r -0.842ns!).
 assign cpu_resp_valid = cpu_inta ? inta_ready :
-                        cpu_io_sig ? io_bus_ready :
+                        cpu_io_sig ? io_bus_resp_ready :
                         mem_bus_resp_valid;
 assign cpu_line_din = mm_line_dout;
 assign cpu_line_resp_valid = boot_done && !cpu_inta && !cpu_io_sig &&
@@ -743,9 +747,9 @@ wire cpu_zsst_hit = ENABLE_VOODOO && zsst_pci_memory_enable &&
 // boundary through PROTECT_UMA_ROM. Nothing is bypassed here.
 wire cpu_mem_bypass = 1'b0;
 
-// Pass CPU external memory signals to main_memory. z486 has already handled
-// cache lookup and fill sequencing internally.
-assign avm_address     = cpu_byte_addr;
+// Pass raw CPU byte address directly to main_memory (BIOS mirror 0xFFFC0000+ is aliased inside main_memory
+// in parallel with vga/lfb/shared decode -> severs 14-bit WideAnd0 from lfb_rgn -> cpu_ready -0.569ns!).
+assign avm_address     = cpu_byte_addr_raw;
 assign avm_writedata   = cpu_dout_z;
 assign avm_readdata    = zsst_read_pending ? zsst_host_readdata : mm_dout;
 assign avm_byteenable  = cpu_be;
@@ -824,33 +828,46 @@ wire        vga_fb_en = (~video_flags[2] && |video_flags[1:0]) ||
 // Ordered posted Mode-X VGA I/O (0x3C4/3C5 Map Mask, 0x3CE/3CF != Misc reg 6):
 // shares main_memory's 32-entry posted VGA FIFO so Mode-X plane switches drain
 // strictly in-order with A0000h writes without stalling the CPU.
+// IMPORTANT: Never post non-Map-Mask 0x3C4 index writes (idx != 2, e.g. idx=1
+// Clocking Mode / seq_screen_disable, idx=4 Chain-4, or S3 SR08..SR1F) or 0x3CE
+// Misc reg 6; those must drain vf_mem first via iobus_adapter so mode switches
+// stay strictly ordered and can never split index/data across vf_mem and iobus_adapter.
 // Track 5-bit seq index so S3 extended sequencer regs (SR08..SR1F) never alias SR02.
 reg  [4:0] posted_seq_idx;
 reg  [3:0] posted_gc_idx;
+reg        posted_seq_is2_r;
+reg        posted_gc_ne6_r;
 wire [15:0] cpu_io_base_port = {cpu_addr[15:2], 2'b00};
 wire cpu_io_wr_req = boot_done && cpu_valid && cpu_write && cpu_io_sig && !cpu_inta;
 wire [4:0] seq_idx_in = is_s3_card ? cpu_dout_z[4:0] : {2'd0, cpu_dout_z[2:0]};
-wire safe_seq_wr = (cpu_io_base_port == 16'h03C4) && (
-    (cpu_be == 4'b0001) ||
-    ((cpu_be == 4'b0010) && (posted_seq_idx == 5'd2)) ||
+wire cpu_io_03cx   = (cpu_addr[15:4] == 12'h03C) && cpu_addr[2];
+wire safe_seq_wr   = !cpu_addr[3] && (
+    ((cpu_be == 4'b0001) && (seq_idx_in == 5'd2)) ||
+    ((cpu_be == 4'b0010) && posted_seq_is2_r) ||
     ((cpu_be == 4'b0011) && (seq_idx_in == 5'd2))
 );
-wire safe_gc_wr = (cpu_io_base_port == 16'h03CC) && (
-    (cpu_be == 4'b0100) ||
-    ((cpu_be == 4'b1000) && (posted_gc_idx != 4'd6)) ||
+wire safe_gc_wr    = cpu_addr[3] && (
+    ((cpu_be == 4'b0100) && (cpu_dout_z[19:16] != 4'd6)) ||
+    ((cpu_be == 4'b1000) && posted_gc_ne6_r) ||
     ((cpu_be == 4'b1100) && (cpu_dout_z[19:16] != 4'd6))
 );
-assign cpu_vga_io_wr = cpu_io_wr_req && !vga_fb_en && (safe_seq_wr || safe_gc_wr);
+assign cpu_vga_io_wr = cpu_io_wr_req && cpu_io_03cx && !vga_fb_en && !iobus_busy && (safe_seq_wr || safe_gc_wr);
 
 always @(posedge clk_sys) begin
     if (reset) begin
-        posted_seq_idx <= 5'd0;
-        posted_gc_idx  <= 4'd0;
+        posted_seq_idx   <= 5'd0;
+        posted_gc_idx    <= 4'd0;
+        posted_seq_is2_r <= 1'b0;
+        posted_gc_ne6_r  <= 1'b1;
     end else if (cpu_io_wr_req && io_bus_ready) begin
-        if ((cpu_io_base_port == 16'h03C4) && cpu_be[0])
-            posted_seq_idx <= seq_idx_in;
-        if ((cpu_io_base_port == 16'h03CC) && cpu_be[2])
-            posted_gc_idx  <= cpu_dout_z[19:16];
+        if ((cpu_io_base_port == 16'h03C4) && cpu_be[0]) begin
+            posted_seq_idx   <= seq_idx_in;
+            posted_seq_is2_r <= (seq_idx_in == 5'd2);
+        end
+        if ((cpu_io_base_port == 16'h03CC) && cpu_be[2]) begin
+            posted_gc_idx    <= cpu_dout_z[19:16];
+            posted_gc_ne6_r  <= (cpu_dout_z[19:16] != 4'd6);
+        end
     end
 end
 wire [28:0] fb_ddram_addr;
@@ -959,11 +976,20 @@ reg  [15:0] dma_held_data;
 reg         dma_held_16bit;
 reg         dma_resp_hold_v;
 reg  [15:0] dma_resp_hold_data;
-assign dma_snoop_addr = {8'h0, dma_held_addr};
-// Invalidate while a DMA write is pending, not only in the exact SDRAM accept
-// cycle. This is conservative and keeps SDRAM port arbitration out of the cache
-// preread invalidation path.
-assign dma_snoop_valid = boot_done && dma_held_valid && dma_held_wr;
+reg         dma_snoop_valid_r;
+reg  [23:0] dma_snoop_addr_r;
+assign dma_snoop_addr  = {8'h0, dma_snoop_addr_r};
+assign dma_snoop_valid = dma_snoop_valid_r;
+
+always @(posedge clk_sys) begin
+    if (rst[0]) begin
+        dma_snoop_valid_r <= 1'b0;
+        dma_snoop_addr_r  <= 24'd0;
+    end else begin
+        dma_snoop_valid_r <= boot_done && dma_held_valid && dma_held_wr;
+        dma_snoop_addr_r  <= dma_held_addr;
+    end
+end
 
 always @(posedge clk_sys) begin
     if (rst[0]) begin
@@ -1075,7 +1101,8 @@ wire [7:0] iobus_readdata8 =
 // IO Bus Adapter (z486 IO cycles to byte-sequential peripheral bus on clk_soc)
 // ============================================================================
 iobus_adapter #(
-    .CLOCK_RATE_HZ(SOC_FREQ)
+    .CLOCK_RATE_HZ(SOC_FREQ),
+    .SPLIT_SOC_CLK(SPLIT_SOC_CLK)
 ) iobus_adapter (
     .clk               (clk_soc),
     .reset_n           (~rst_soc[0]),
@@ -1106,6 +1133,7 @@ iobus_adapter #(
     .ide_hold          (ide0_wait | ide1_wait |
                         (iobus_ide_read && ((ide0_cs && ide0_nodata) || (ide1_cs && ide1_nodata)))),
     .vga_wr_pending    (vga_wr_pending),
+    .iobus_busy        (iobus_busy),
     // S3 8514/A 32-bit native I/O
     .s3_accel_en       (s3_accel_on),
     .s3_io_req         (s3_io_req),
