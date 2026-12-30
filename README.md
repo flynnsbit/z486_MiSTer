@@ -17,6 +17,18 @@ Verified directly on real MiSTer Cyclone V silicon (**`v20261230` — 8-stage `z
 
 ---
 
+## Why This Fork? (Unique Features)
+
+Features unique to these `eXoDOS` / `eXoWin3x` cores that don't exist together in any other MiSTer x86 core or branch:
+
+- **Native Direct-`.zip` eXoDOS & eXoWin3x Loader (`MiSTer_exo`):** Launch untouched eXoDOS v6 and eXoWin3x `.zip` archives straight from SD, USB, or NAS with zero PC conversion — auto-parses `dosbox.conf`, builds persistent per-game `c.vhd` containers, live-swaps Multi-CDs via `Ctrl+F4`, and includes open-source DOSBox-parity `Z:\` tools (`MOUNT`, `IMGMOUNT`, `CYCLES`, `CONFIG`, `MIXER`, `R200FIX`).
+- **FPGA S3 Vision864 / Trio64 8514/A 2D Hardware Accelerator + 64×64 Hardware Cursor (`s3_accel.sv`):** Full hardware-accelerated Windows 3.1 (`S3VSND.DRV` / `S3TRIO.DRV`, `fastmmio=on`) up to `1024×768`, plus OSD-selectable multi-card VBIOS switching (`ET4000AX` / `S3 Trio64` / `S3 Vision864` / `VGA`) and S3 Mode 13h / interlaced VBE fixes.
+- **Hardware Pause in OSD (`status[101]`):** Clean instruction-boundary CPU freeze, PIT freeze, and audio mute while the MiSTer OSD is open (keeping video and IDE live so switching games or discs never corrupts open filesystems).
+- **8-Stage DDR3 `z486` + 31 kHz Native VGA CRT + DDR3 GUS / S3 (No SDRAM Needed):** Combines upstream `20261228`'s 8-stage DDR3 core with `janisc`'s 31 kHz native VGA/SVGA dot-clock output (real refresh rates & sync polarities up to `1024×768`; 15 kHz TV downscaler omitted for ALM headroom) and either DDR3-backed GUS (`eXoDOS`) or S3 2D acceleration (`eXoWin3x`) with **zero SDRAM daughterboard required**.
+- **Exclusive CPU & Audio Compatibility Fixes:** Origin `JEMM` V86 expand-down `TSS.SS0` fix (*Wing Commander III/IV*, *Privateer*, *Pacific Strike*), SB16 DSP `0x22A` destructive-read fix, GUS GF1 IRQ-clear fix, and 7 OPL3 RTL fixes.
+
+---
+
 ## What Changed to Make Unmodified eXo `.zip`s Run Natively
 
 ### 1. Direct-`.zip` Container Loader (`MiSTer_exo` — unified `Main_MiSTer`)
