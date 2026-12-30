@@ -69,7 +69,7 @@ set_global_assignment -name VERILOG_MACRO "MISTER_FB_PALETTE=1"
 # with upstream 20261207 the design is at the device's limit even without the hardware debugger. A 31 kHz
 # raster cannot use that encoder, and MiSTer has no colour-carrier settings for this core's 15 kHz TV raster.
 set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_YC=1"
-set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ADAPTIVE=1"
+set_global_assignment -name VERILOG_MACRO "MISTER_NEAREST_ONLY=1"
 set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ALSA=1"
 # The dot-clock PLL's output counter is pinned to the position the reconfiguration core writes: the cut-down
 # core (sys/pll_cfg/pll_cfg_hdmi.v, used by src/soc/dot_pll_cfg.v) addresses one physical counter, the one at
@@ -393,7 +393,8 @@ set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "osd:hdmi_osd"
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "alsa:alsa"
 
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE SPEED -to "emu:emu|system:core|z486:z486_cpu"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE BALANCED -to "emu:emu|system:core|gus:g_gus.gus"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|s3_accel:g_no_gus.g_s3_accel.s3_accel_i"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|system:core|z486:z486_cpu|z486_eu3_x87:x87"
 set_instance_assignment -name GLOBAL_SIGNAL "GLOBAL CLOCK" -to "emu:emu|system:core|cpu_reset_n"
 set_instance_assignment -name GLOBAL_SIGNAL "GLOBAL CLOCK" -to "emu:emu|reset_sync_r[2]"
 set_instance_assignment -name GLOBAL_SIGNAL "GLOBAL CLOCK" -to "emu:emu|system:core|rst_soc[1]"
